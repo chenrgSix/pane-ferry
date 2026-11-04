@@ -131,7 +131,7 @@ class Video:
         if not Gst.ElementFactory.find(decoder):
             raise ValueError('video_decoder_unavailable')
         self.receive = receive
-        if color not in ('420','444-atlas-v1','444-atlas-v2'): raise ValueError('invalid_video')
+        if color not in ('420','444-atlas-v1','444-atlas-v2','444-atlas-v3'): raise ValueError('invalid_video')
         self.color = color
         self.color_pipeline = None
         self.stream = None; self.size = None; self.parameters = ()

@@ -13,5 +13,6 @@ with tempfile.TemporaryDirectory(prefix='paneferry-chroma-') as directory:
                     *[str(source / name) for name in ('VideoFrame.swift', 'ChromaAtlas.swift', 'H264Decoder.swift')],
                     str(root / 'tests/swift/ChromaAtlasSmoke.swift'), '-o', str(binary)], check=True, timeout=180)
     for fixture in ('windows-444-atlas.json', 'windows-444-atlas-hardware.json',
-                    'windows-444-atlas-v2.json', 'windows-444-atlas-v2-hardware.json'):
+                    'windows-444-atlas-v2.json', 'windows-444-atlas-v2-hardware.json',
+                    'linux-444-atlas-v3.json'):
         subprocess.run([str(binary), str(root / 'tests/fixtures' / fixture)], check=True, timeout=30)

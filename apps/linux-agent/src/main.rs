@@ -1489,6 +1489,7 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
         capabilities.push("video.keyframe");
         capabilities.push("video.color.444-atlas-v1");
         capabilities.push("video.color.444-atlas-v2");
+        capabilities.push("video.color.444-atlas-v3");
     }
     if audio::available() {
         capabilities.push(paneferry_audio::CAPABILITY);

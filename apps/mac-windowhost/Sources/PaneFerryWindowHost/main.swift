@@ -787,10 +787,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 enable["feedback"] = true
                 configuredVideoFPS = videoFPS
             }
-            if options.videoColor.isFull && capabilities.contains("video.color.444-atlas-v2") {
-                enable["color"] = VideoColor.fullAligned.rawValue
-            } else if options.videoColor.isFull && capabilities.contains("video.color.444-atlas-v1") {
-                enable["color"] = VideoColor.full.rawValue
+            let selectedColor = VideoColor.negotiate(options.videoColor, capabilities: capabilities)
+            if selectedColor.isFull {
+                enable["color"] = selectedColor.rawValue
             } else if options.videoColor.isFull {
                 alert("远端尚不支持 4:4:4，本次使用兼容色彩模式。", key: "color_mode_unavailable")
             }

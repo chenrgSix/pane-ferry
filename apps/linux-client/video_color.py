@@ -1,5 +1,10 @@
 """Negotiated atlas layouts shared with the Windows and Mac wire format."""
-MODES = ('420', '444-atlas-v1', '444-atlas-v2')
+MODES = ('420', '444-atlas-v1', '444-atlas-v2', '444-atlas-v3')
+
+
+def uses_luma_planes(width, height, color):
+    return (color == '444-atlas-v3' and (height + height % 2) * 3 <= 4096
+            and (width + width % 2) * (height + height % 2) * 3 <= 15_000_000)
 
 
 def carrier_size(width, height, color='420'):
@@ -8,7 +13,8 @@ def carrier_size(width, height, color='420'):
         raise ValueError('invalid_video')
     w, h = width + width % 2, height + height % 2
     if color == '420': return w, h
-    if color == '444-atlas-v2' and h <= 2048:
+    if uses_luma_planes(width, height, color): return w, h * 3
+    if color in ('444-atlas-v2', '444-atlas-v3') and h <= 2048:
         ew, eh = w, h * 2
     else:
         ew = min(w * 2, 4096)
@@ -22,7 +28,7 @@ def carrier_size(width, height, color='420'):
 def negotiate(requested, capabilities):
     if requested == '420': return '420'
     if requested not in MODES: raise ValueError('invalid_video')
-    for color in ('444-atlas-v2', '444-atlas-v1'):
+    for color in ('444-atlas-v3', '444-atlas-v2', '444-atlas-v1'):
         if 'video.color.' + color in capabilities: return color
     return '420'
 
@@ -36,7 +42,8 @@ def unpack_nv12(raw, stride, width, height, color):
         raw = b''.join(raw[row * stride:row * stride + ew] for row in range(eh * 3 // 2))
     w, h = width + width % 2, height + height % 2
     n, area = w * h, ew * eh
-    planes = (raw[:n], raw[n:2*n], raw[area:area+n])
+    v = 2*n if uses_luma_planes(width, height, color) else area
+    planes = (raw[:n], raw[n:2*n], raw[v:v+n])
     if w % 4 == 0: return b''.join(planes)
     row_size = (w + 3) & ~3
     output = bytearray(row_size * h * 3)

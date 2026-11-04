@@ -4,7 +4,46 @@ import CoreVideo
 
 @main
 struct ChromaAtlasSmoke {
+    static func rawLayouts() throws {
+        for mode in [VideoColor.full, .fullAligned, .fullLuma] {
+            for (width,height) in [(3,5),(65,49),(17,1365)] {
+                let (ew,eh) = try mode.dimensions(width: width, height: height)
+                let attrs: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]]
+                var carrier: CVPixelBuffer?
+                precondition(CVPixelBufferCreate(nil, ew, eh, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs as CFDictionary, &carrier) == kCVReturnSuccess)
+                let input = carrier!
+                CVPixelBufferLockBaseAddress(input, [])
+                let yp = CVPixelBufferGetBaseAddressOfPlane(input,0)!.assumingMemoryBound(to: UInt8.self)
+                let uv = CVPixelBufferGetBaseAddressOfPlane(input,1)!.assumingMemoryBound(to: UInt8.self)
+                let ys = CVPixelBufferGetBytesPerRowOfPlane(input,0), us = CVPixelBufferGetBytesPerRowOfPlane(input,1)
+                memset(yp,128,ys*eh); memset(uv,128,us*eh/2)
+                let w = width+width%2, h = height+height%2, n = w*h
+                let luma = mode.usesLumaPlanes(width: width, height: height)
+                for y in 0..<h { for x in 0..<w {
+                    let i=y*w+x, red=min(x,width-1)%2==0
+                    let yi=i, ui=n+i, vi=2*n+i
+                    yp[yi/ew*ys+yi%ew] = red ? 82:41
+                    yp[ui/ew*ys+ui%ew] = red ? 90:240
+                    if luma { yp[vi/ew*ys+vi%ew] = red ? 240:110 }
+                    else { uv[i/ew*us+i%ew] = red ? 240:110 }
+                }}
+                CVPixelBufferUnlockBaseAddress(input, [])
+                for cpu in [true,false] {
+                    let output = try ChromaAtlas(softwareOnly: cpu).unpack(input, width: width, height: height, colorMode: mode)
+                    CVPixelBufferLockBaseAddress(output,.readOnly)
+                    let p=CVPixelBufferGetBaseAddress(output)!.assumingMemoryBound(to: UInt8.self)
+                    let stride=CVPixelBufferGetBytesPerRow(output)
+                    for y in 0..<height { for x in 0..<width {
+                        let i=y*stride+x*4, r=Int(p[i+2]), b=Int(p[i])
+                        precondition(x%2==0 ? r-b>180:b-r>180,"raw atlas \(mode) CPU=\(cpu) \(width)x\(height) \(x),\(y)")
+                    }}
+                    CVPixelBufferUnlockBaseAddress(output,.readOnly)
+                }
+            }
+        }
+    }
     static func main() throws {
+        try rawLayouts()
         let input = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let object = try JSONSerialization.jsonObject(with: input) as! [String: Any]
         let width = object["width"] as! Int, height = object["height"] as! Int
@@ -33,7 +72,7 @@ struct ChromaAtlasSmoke {
                 encodedWidth: ew, encodedHeight: eh, colorMode: .compatible)
             preconditionFailure("atlas accepted without explicit color mode")
         } catch VideoDecodeError.invalidFrame {}
-        for mode in [VideoColor.full, .fullAligned] {
+        for mode in [VideoColor.full, .fullAligned, .fullLuma] {
             for (w,h) in [(1,1),(3,5),(1602,932),(2560,1440),(4096,1900),(1602,2049),(1920,4096)] {
                 let (a,b) = try mode.dimensions(width: w, height: h)
                 precondition(a <= 4096 && b <= 4096 && a*b <= 16_000_000)
@@ -42,6 +81,18 @@ struct ChromaAtlasSmoke {
         }
         let aligned = try VideoColor.fullAligned.dimensions(width: 2561, height: 1391)
         precondition(aligned.0 == 2562 && aligned.1 == 2784)
+        let luma = try VideoColor.fullLuma.dimensions(width: 1536, height: 752)
+        precondition(luma.0 == 1536 && luma.1 == 2256)
+        for (w,h) in [(1,1365),(4096,1364),(2560,1440),(1602,2049)] {
+            let a = try VideoColor.fullLuma.dimensions(width: w, height: h)
+            let b = try VideoColor.fullAligned.dimensions(width: w, height: h)
+            precondition(a == b)
+        }
+        precondition(VideoColor.negotiate(.full, capabilities: ["video.color.444-atlas-v3"]) == .fullLuma)
+        precondition(VideoColor.negotiate(.full, capabilities: ["video.color.444-atlas-v2"]) == .fullAligned)
+        precondition(VideoColor.negotiate(.full, capabilities: ["video.color.444-atlas-v1"]) == .full)
+        precondition(VideoColor.negotiate(.full, capabilities: []) == .compatible)
+        precondition(VideoColor.negotiate(.compatible, capabilities: ["video.color.444-atlas-v3"]) == .compatible)
         do {
             _ = try VideoColor.fullAligned.dimensions(width: 4095, height: 1953)
             preconditionFailure("padded atlas exceeds pixel budget")

@@ -716,6 +716,7 @@ mod tests {
                     ColorMode::Full | ColorMode::FullAligned => {
                         crate::color::atlas_into_mode(mode, &expected, w, h, &mut reference)?
                     }
+                    ColorMode::FullLuma => anyhow::bail!("color_mode_unavailable"),
                 }
                 assert_eq!(actual.len(), reference.len());
                 if let Some(i) = actual.iter().zip(&reference).position(|(a, b)| a != b) {

@@ -354,6 +354,7 @@ impl Scene {
                     crate::color::ColorMode::Full | crate::color::ColorMode::FullAligned => {
                         crate::color::atlas_into_mode(mode, &pixels, w, h, output)
                     }
+                    crate::color::ColorMode::FullLuma => anyhow::bail!("color_mode_unavailable"),
                 };
                 self.recycle(pixels);
                 converted?;

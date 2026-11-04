@@ -37,6 +37,10 @@ struct H264OnlySmoke {
         var alignedSent: [[String: Any]] = []; aligned.wireSink = { alignedSent.append($0) }
         aligned.receive(Incoming(object:["type":"hello","capabilities":["native.h264","video.color.444-atlas-v1","video.color.444-atlas-v2"]],image:nil))
         precondition(alignedSent.first?["color"] as? String == "444-atlas-v2")
+        let luma = AppDelegate(options: fullOptions, clipboard: board)
+        var lumaSent: [[String: Any]] = []; luma.wireSink = { lumaSent.append($0) }
+        luma.receive(Incoming(object:["type":"hello","capabilities":["native.h264","video.color.444-atlas-v1","video.color.444-atlas-v2","video.color.444-atlas-v3"]],image:nil))
+        precondition(lumaSent.first?["color"] as? String == "444-atlas-v3")
         var thirtySent: [[String: Any]] = []; thirtyApp.wireSink = { thirtySent.append($0) }
         thirtyApp.receive(Incoming(object:["type":"hello","capabilities":["native.h264","video.qos"],"video_max_fps":60],image:nil))
         precondition(thirtySent.first?["max_fps"] as? Int == 30, "the launch argument must reach video.enable")

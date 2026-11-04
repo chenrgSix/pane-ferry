@@ -555,7 +555,7 @@ mod tests {
                 (width, height),
             )
             .unwrap();
-            for mode in [ColorMode::Full, ColorMode::FullAligned] {
+            for mode in [ColorMode::Full, ColorMode::FullAligned, ColorMode::FullLuma] {
                 let (ew, eh) = mode.dimensions(width, height).unwrap();
                 for (kind, native) in [("bgrx", false), ("y444", true)] {
                     let frame = if native {
@@ -571,8 +571,13 @@ mod tests {
                     let stride = ew.next_multiple_of(4) as usize;
                     let n = ((width + width % 2) * (height + height % 2)) as usize;
                     let area = (ew * eh) as usize;
+                    let v = if mode.uses_luma_planes(width, height) {
+                        n * 2
+                    } else {
+                        area
+                    };
                     let mut values = Vec::new();
-                    for offset in [0, 1, n, n + 1, area, area + 1] {
+                    for offset in [0, 1, n, n + 1, v, v + 1] {
                         let mut value = 0u8;
                         assert_eq!(
                             unsafe {
@@ -609,7 +614,11 @@ mod tests {
                     if let Ok(folder) = std::env::var("PANEFERRY_COLOR_PROBE_DIR") {
                         let folder = std::path::Path::new(&folder);
                         std::fs::create_dir_all(folder).unwrap();
-                        let mode = if mode == ColorMode::Full { "v1" } else { "v2" };
+                        let mode = match mode {
+                            ColorMode::Full => "v1",
+                            ColorMode::FullAligned => "v2",
+                            _ => "v3",
+                        };
                         let base = format!("linux-{kind}-{mode}-{width}x{height}");
                         std::fs::write(folder.join(format!("{base}.h264")), bytes).unwrap();
                         std::fs::write(folder.join(format!("{base}.json")),serde_json::to_vec(&serde_json::json!({"width":width,"height":height,"encoded_width":ew,"encoded_height":eh,"color":encoder.color,"data":base64::engine::general_purpose::STANDARD.encode(first)})).unwrap()).unwrap();

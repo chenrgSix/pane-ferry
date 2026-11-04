@@ -664,6 +664,10 @@ impl WindowSystem for Desktop {
     }
     fn set_video_color(&mut self, mode: crate::color::ColorMode) -> Result<()> {
         ensure!(self.scene.is_none(), "invalid_request");
+        ensure!(
+            mode != crate::color::ColorMode::FullLuma,
+            "color_mode_unavailable"
+        );
         self.color = mode;
         Ok(())
     }

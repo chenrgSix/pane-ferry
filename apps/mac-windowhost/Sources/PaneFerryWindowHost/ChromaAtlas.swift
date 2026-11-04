@@ -3,14 +3,25 @@ import CoreVideo
 import Metal
 
 enum VideoColor: String {
-    case compatible = "420", full = "444-atlas-v1", fullAligned = "444-atlas-v2"
+    case compatible = "420", full = "444-atlas-v1", fullAligned = "444-atlas-v2", fullLuma = "444-atlas-v3"
     var isFull: Bool { self != .compatible }
+    func usesLumaPlanes(width: Int, height: Int) -> Bool {
+        self == .fullLuma && (height + height % 2) * 3 <= 4096 && (width + width % 2) * (height + height % 2) * 3 <= 15_000_000
+    }
+    static func negotiate(_ requested: VideoColor, capabilities: Set<String>) -> VideoColor {
+        guard requested.isFull else { return .compatible }
+        for mode in [VideoColor.fullLuma, .fullAligned, .full] {
+            if capabilities.contains("video.color." + mode.rawValue) { return mode }
+        }
+        return .compatible
+    }
     func dimensions(width: Int, height: Int) throws -> (Int, Int) {
         guard width > 0, height > 0, width <= 4096, height <= 4096,
               width * height <= 8_000_000 else { throw VideoDecodeError.invalidFrame }
         let w = width + width % 2, h = height + height % 2
         if self == .compatible { return (w, h) }
-        if self == .fullAligned && h <= 2048 {
+        if usesLumaPlanes(width: width, height: height) { return (w, h * 3) }
+        if (self == .fullAligned || self == .fullLuma) && h <= 2048 {
             guard w * h * 2 <= 16_000_000 else { throw VideoDecodeError.invalidFrame }
             return (w, h * 2)
         }
@@ -36,6 +47,7 @@ final class ChromaAtlas {
         kernel void unpack(texture2d<float, access::read> yplane [[texture(0)]],
                            texture2d<float, access::read> uvplane [[texture(1)]],
                            texture2d<float, access::write> output [[texture(2)]],
+                           constant uint& lumaV [[buffer(0)]],
                            uint2 p [[thread_position_in_grid]]) {
             uint width=output.get_width(), height=output.get_height();
             if(p.x>=width || p.y>=height) return;
@@ -44,8 +56,14 @@ final class ChromaAtlas {
             float y=yplane.read(uint2(i%ew,i/ew)).r*255.0;
             uint ui=n+i;
             float u=yplane.read(uint2(ui%ew,ui/ew)).r*255.0;
-            float2 packed=uvplane.read(uint2((i%ew)/2,i/ew)).rg;
-            float v=(i%2==0 ? packed.r : packed.g)*255.0;
+            float v;
+            if(lumaV!=0) {
+                uint vi=2*n+i;
+                v=yplane.read(uint2(vi%ew,vi/ew)).r*255.0;
+            } else {
+                float2 packed=uvplane.read(uint2((i%ew)/2,i/ew)).rg;
+                v=(i%2==0 ? packed.r : packed.g)*255.0;
+            }
             float c=y-16.0, d=u-128.0, e=v-128.0;
             float3 rgb=float3(298.0*c+409.0*e,298.0*c-100.0*d-208.0*e,298.0*c+516.0*d)/256.0/255.0;
             output.write(float4(clamp(rgb,0.0,1.0),1.0),p);
@@ -60,6 +78,7 @@ final class ChromaAtlas {
     private var pool: CVPixelBufferPool?
     private var poolWidth = 0, poolHeight = 0
     private var gpuFailed = false
+    init(softwareOnly: Bool = false) { gpuFailed = softwareOnly }
 
     func unpack(_ input: CVPixelBuffer, width: Int, height: Int, colorMode: VideoColor = .full) throws -> CVPixelBuffer {
         guard colorMode.isFull else { throw VideoDecodeError.invalidFrame }
@@ -81,17 +100,17 @@ final class ChromaAtlas {
         guard status == kCVReturnSuccess, let buffer = buffer else { throw VideoDecodeError.decoder(status) }
         if !gpuFailed, let gpu = Self.gpu {
             do {
-                try render(input, into: buffer, gpu: gpu)
+                try render(input, into: buffer, gpu: gpu, lumaV: colorMode.usesLumaPlanes(width: width, height: height))
                 return buffer
             } catch {
                 gpuFailed = true
                 fputs("PF_COLOR unpack=cpu fallback_from=metal\n", stderr)
             }
         }
-        try software(input, into: buffer)
+        try software(input, into: buffer, lumaV: colorMode.usesLumaPlanes(width: width, height: height))
         return buffer
     }
-    private func render(_ input: CVPixelBuffer, into output: CVPixelBuffer, gpu: GPU) throws {
+    private func render(_ input: CVPixelBuffer, into output: CVPixelBuffer, gpu: GPU, lumaV: Bool) throws {
         if cache == nil {
             let status = CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, gpu.device, nil, &cache)
             guard status == kCVReturnSuccess else { throw VideoDecodeError.decoder(status) }
@@ -110,6 +129,8 @@ final class ChromaAtlas {
               let ot = CVMetalTextureGetTexture(target), let command = gpu.queue.makeCommandBuffer(),
               let encoder = command.makeComputeCommandEncoder() else { throw VideoDecodeError.invalidFrame }
         encoder.setComputePipelineState(gpu.pipeline)
+        var layout: UInt32 = lumaV ? 1 : 0
+        encoder.setBytes(&layout, length: MemoryLayout<UInt32>.size, index: 0)
         encoder.setTexture(yt, index: 0); encoder.setTexture(uvt, index: 1); encoder.setTexture(ot, index: 2)
         encoder.dispatchThreadgroups(MTLSize(width: (poolWidth+15)/16, height: (poolHeight+15)/16, depth: 1),
             threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
@@ -118,7 +139,7 @@ final class ChromaAtlas {
         withExtendedLifetime((y, uv, target)) {}
         guard command.status == .completed else { throw VideoDecodeError.invalidFrame }
     }
-    private func software(_ input: CVPixelBuffer, into output: CVPixelBuffer) throws {
+    private func software(_ input: CVPixelBuffer, into output: CVPixelBuffer, lumaV: Bool) throws {
         guard CVPixelBufferLockBaseAddress(input, .readOnly) == kCVReturnSuccess else { throw VideoDecodeError.invalidFrame }
         defer { CVPixelBufferUnlockBaseAddress(input, .readOnly) }
         guard CVPixelBufferLockBaseAddress(output, []) == kCVReturnSuccess else { throw VideoDecodeError.invalidFrame }
@@ -131,7 +152,9 @@ final class ChromaAtlas {
         let w = poolWidth + poolWidth%2, n = w*(poolHeight+poolHeight%2)
         for y in 0..<poolHeight { for x in 0..<poolWidth {
             let i = y*w+x, ui = n+i, c = Int(yp[i/ew*ys+i%ew])-16
-            let d = Int(yp[ui/ew*ys+ui%ew])-128, e = Int(uv[i/ew*us+i%ew])-128
+            let vi = 2*n+i
+            let d = Int(yp[ui/ew*ys+ui%ew])-128
+            let e = Int(lumaV ? yp[vi/ew*ys+vi%ew] : uv[i/ew*us+i%ew])-128
             let offset = y*stride+x*4
             dst[offset] = UInt8(clamping: (298*c+516*d+128)>>8)
             dst[offset+1] = UInt8(clamping: (298*c-100*d-208*e+128)>>8)

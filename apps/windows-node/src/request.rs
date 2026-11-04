@@ -108,6 +108,14 @@ pub fn parse(mut value: Value) -> Result<Request> {
         .ok_or_else(|| anyhow::anyhow!("invalid_request"))?
         .remove("version");
     let request = serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid_request"))?;
+    // The native GPU atlas shader currently publishes v1/v2 only. Do not
+    // accept a newly parsed protocol enum without the corresponding shader.
+    if let Request::Video { color, .. } = &request {
+        ensure!(
+            *color != paneferry_backend_windows::color::ColorMode::FullLuma,
+            "color_mode_unavailable"
+        );
+    }
     if let Request::VideoFeedback {
         timing: Some(timing),
         ..
@@ -209,6 +217,8 @@ mod tests {
     }
     #[test]
     fn color_requires_explicit_supported_negotiation() {
+        assert!(parse(serde_json::json!({"version":1,"type":"video.enable","codec":"h264","color":"444-atlas-v3"})).is_err(),
+            "the Windows shader must not accept an unadvertised atlas layout");
         for (color, expected) in [
             (None, ColorMode::Compatible),
             (Some("420"), ColorMode::Compatible),

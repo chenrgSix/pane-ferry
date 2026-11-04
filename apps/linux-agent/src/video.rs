@@ -1138,6 +1138,7 @@ mod tests {
         for color in [
             paneferry_protocol::ColorMode::Full,
             paneferry_protocol::ColorMode::FullAligned,
+            paneferry_protocol::ColorMode::FullLuma,
         ] {
             let mut data = Vec::new();
             for _ in 0..48 {
@@ -1173,10 +1174,10 @@ mod tests {
             if let Ok(directory) = std::env::var("PANEFERRY_COLOR_PROBE_DIR") {
                 let (w, h) = color.dimensions(64, 48).unwrap();
                 std::fs::create_dir_all(&directory).unwrap();
-                let name = if color == paneferry_protocol::ColorMode::Full {
-                    "linux-openh264-v1-64x48.json"
-                } else {
-                    "linux-openh264-v2-64x48.json"
+                let name = match color {
+                    paneferry_protocol::ColorMode::Full => "linux-openh264-v1-64x48.json",
+                    paneferry_protocol::ColorMode::FullAligned => "linux-openh264-v2-64x48.json",
+                    _ => "linux-openh264-v3-64x48.json",
                 };
                 use base64::Engine;
                 std::fs::write(std::path::Path::new(&directory).join(name),serde_json::to_vec(&serde_json::json!({"width":64,"height":48,"encoded_width":w,"encoded_height":h,"color":color,"data":base64::engine::general_purpose::STANDARD.encode(first.bytes)})).unwrap()).unwrap();
