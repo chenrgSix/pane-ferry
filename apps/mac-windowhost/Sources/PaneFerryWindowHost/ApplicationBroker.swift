@@ -116,12 +116,26 @@ final class BrokerClient {
                 DispatchQueue.main.async(execute: closed)
             }
             var data = Data(), buffer = [UInt8](repeating: 0, count: 1024)
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
             var received = false
             while !isStopped {
+                // Darwin's accept() inherits the listener's O_NONBLOCK flag.
+                // Wait for input/EOF instead of spinning on EAGAIN. Once the
+                // handshake completes, shutdown() wakes this idle watcher;
+                // no polling timer or video/input scheduling is involved.
+                let timeout: Int32
+                if received { timeout = -1 }
+                else {
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { return }
+                    timeout = Int32(max(1, (remaining * 1000).rounded(.up)))
+                }
+                var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&descriptor, 1, timeout)
+                if ready < 0 && errno == EINTR { continue }
+                guard ready > 0, descriptor.revents & Int16(POLLERR | POLLNVAL) == 0 else { return }
                 let count = recv(fd, &buffer, buffer.count, 0)
                 if count < 0 && [EINTR, EAGAIN, EWOULDBLOCK].contains(errno) {
-                    if !received && Date() >= deadline { return }
                     continue
                 }
                 guard count > 0, !received else { return }
