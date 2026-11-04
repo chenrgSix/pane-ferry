@@ -3,6 +3,8 @@
 use super::{Pending, Shared};
 #[path = "video_choice.rs"]
 mod choice;
+#[path = "output_refinement.rs"]
+mod refinement;
 use anyhow::{bail, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use paneferry_protocol::Window;
@@ -14,6 +16,7 @@ use std::{
         Arc, Condvar, Mutex,
     },
     thread,
+    time::Instant,
 };
 
 pub(super) struct Job {
@@ -38,6 +41,13 @@ pub(super) trait Codec {
     fn keyframe(&mut self, id: u32) {
         self.forget(id);
     }
+    fn refinement_deadline(&self) -> Option<Instant> {
+        None
+    }
+    fn defer_refinement(&mut self, _now: Instant) {}
+    fn refine(&mut self, _now: Instant) -> Result<Option<Encoded>> {
+        Ok(None)
+    }
 }
 pub(super) type Factory = Arc<dyn Fn() -> Box<dyn Codec> + Send + Sync>;
 struct Cached {
@@ -45,6 +55,8 @@ struct Cached {
     encoder: crate::video::Encoder,
     image: Option<Arc<crate::video::Frame>>,
     choice: choice::Choice,
+    refinement: refinement::Refinement,
+    context: Option<(Window, String)>,
 }
 struct RuntimeCodec {
     streams: Arc<AtomicU64>,
@@ -102,6 +114,8 @@ impl Codec for RuntimeCodec {
                     )?,
                     image: None,
                     choice,
+                    refinement: Default::default(),
+                    context: None,
                 },
             );
         }
@@ -126,7 +140,9 @@ impl Codec for RuntimeCodec {
         // pending/in-flight frame budgets. Dropping cache does not drop H.264.
         if self
             .windows
-            .values()
+            .iter()
+            .filter(|(key, _)| **key != id)
+            .map(|(_, value)| value)
             .filter_map(|w| w.image.as_ref())
             .map(|i| i.pixels())
             .sum::<usize>()
@@ -135,6 +151,8 @@ impl Codec for RuntimeCodec {
         {
             for window in self.windows.values_mut() {
                 window.image = None;
+                window.context = None;
+                window.refinement.cancel();
             }
         }
         let state = self.windows.get_mut(&id).unwrap();
@@ -189,13 +207,24 @@ impl Codec for RuntimeCodec {
         // Software snapshots retain owned CPU bytes, never a target BO. GPU
         // encoding stays damage-gated without forcing a CPU comparison.
         state.image = dedup;
-        let encoded = job.color.dimensions(job.image.width, job.image.height)?;
-        Ok(Some(
-            json!({"type":"frame", "window_id":id, "geometry_revision":job.window.geometry_revision,
-            "width":job.window.width, "height":job.window.height, "codec":"h264", "data":STANDARD.encode(packet.bytes),
-            "stream_id":packet_stream, "key_frame":packet.keyframe,
-            "color":job.color,"encoded_width":encoded.0,"encoded_height":encoded.1}),
-        ))
+        // Reuse only the already bounded, owned CPU snapshot. Never retain a
+        // capture BO or add an unbounded second cache for idle repair.
+        if !job.image.is_gpu() && state.image.is_some() {
+            state.context = Some((job.window.clone(), job.session.clone()));
+            state
+                .refinement
+                .changed(Instant::now(), job.bitrate_percent < 100, job.fps);
+        } else {
+            state.context = None;
+            state.refinement.cancel();
+        }
+        Ok(Some(frame_value(
+            &job.window,
+            &job.image,
+            job.color,
+            packet_stream,
+            packet,
+        )?))
     }
     fn forget(&mut self, id: u32) {
         self.windows.remove(&id);
@@ -206,17 +235,93 @@ impl Codec for RuntimeCodec {
     fn keyframe(&mut self, id: u32) {
         if let Some(state) = self.windows.get_mut(&id) {
             state.image = None;
+            state.context = None;
+            state.refinement.cancel();
             if !state.encoder.request_keyframe() {
                 self.windows.remove(&id);
             }
         }
     }
+    fn refinement_deadline(&self) -> Option<Instant> {
+        self.windows
+            .values()
+            .filter_map(|s| s.refinement.deadline())
+            .min()
+    }
+    fn defer_refinement(&mut self, now: Instant) {
+        for state in self.windows.values_mut() {
+            if state.refinement.deadline().is_some_and(|due| due <= now) {
+                state.refinement.defer(now);
+            }
+        }
+    }
+    fn refine(&mut self, now: Instant) -> Result<Option<Encoded>> {
+        let Some(id) = self
+            .windows
+            .iter()
+            .filter_map(|(&id, s)| s.refinement.deadline().map(|due| (id, due)))
+            .filter(|(_, due)| *due <= now)
+            .min_by_key(|(_, due)| *due)
+            .map(|(id, _)| id)
+        else {
+            return Ok(None);
+        };
+        let state = self.windows.get_mut(&id).unwrap();
+        if !state.refinement.take(now) {
+            return Ok(None);
+        }
+        let (Some(image), Some((window, session))) = (state.image.as_ref(), state.context.as_ref())
+        else {
+            state.refinement.cancel();
+            return Ok(None);
+        };
+        // Allowed only after prior frames have been acknowledged. A few slow
+        // P-frames may use the ordinary budget again; no IDR/burst/unlimited QP.
+        state.encoder.set_bitrate_percent(100);
+        let packet = match state.encoder.encode_frame(image) {
+            Ok(packet) => packet,
+            Err(_) => {
+                // A failed optional encode may have consumed a reference.
+                // Restart on the next real frame instead of sending a broken GOP.
+                self.windows.remove(&id);
+                return Ok(None);
+            }
+        };
+        Ok(Some(Encoded {
+            window: id,
+            generation: state.generation,
+            session: session.clone(),
+            value: frame_value(
+                window,
+                image,
+                state.encoder.color,
+                state.encoder.stream,
+                packet,
+            )?,
+        }))
+    }
+}
+fn frame_value(
+    window: &Window,
+    image: &crate::video::Frame,
+    color: paneferry_protocol::ColorMode,
+    stream: u64,
+    packet: crate::video::Packet,
+) -> Result<Value> {
+    let encoded = color.dimensions(image.width, image.height)?;
+    Ok(
+        json!({"type":"frame", "window_id":window.window_id,"geometry_revision":window.geometry_revision,
+        "width":window.width,"height":window.height,"codec":"h264","data":STANDARD.encode(packet.bytes),
+        "stream_id":stream,"key_frame":packet.keyframe,"color":color,
+        "encoded_width":encoded.0,"encoded_height":encoded.1}),
+    )
 }
 enum Work {
     Frame(Job),
     Forget(u32),
     Reset,
     KeyFrame(u32),
+    Refine,
 }
 impl Work {
     fn pixels(&self) -> usize {
@@ -290,17 +395,49 @@ impl Pool {
                     let work = {
                         let mut q = shared.0.lock().unwrap();
                         while q.events.is_empty() && !q.closed {
-                            q = shared.1.wait(q).unwrap();
+                            if let Some(due) = codec.refinement_deadline() {
+                                let delay = due.saturating_duration_since(Instant::now());
+                                if delay.is_zero() {
+                                    break;
+                                }
+                                q = shared.1.wait_timeout(q, delay).unwrap().0;
+                            } else {
+                                q = shared.1.wait(q).unwrap();
+                            }
                         }
                         if q.closed {
                             break;
                         }
-                        q.remove(0)
+                        if q.events.is_empty() {
+                            Work::Refine
+                        } else {
+                            q.remove(0)
+                        }
                     };
-                    match work {
-                        Work::Reset => codec.reset(),
-                        Work::Forget(id) => codec.forget(id),
-                        Work::KeyFrame(id) => codec.keyframe(id),
+                    let event = match work {
+                        Work::Reset => {
+                            codec.reset();
+                            continue;
+                        }
+                        Work::Forget(id) => {
+                            codec.forget(id);
+                            continue;
+                        }
+                        Work::KeyFrame(id) => {
+                            codec.keyframe(id);
+                            continue;
+                        }
+                        Work::Refine => {
+                            let now = Instant::now();
+                            if !qos.lock().unwrap().can_refine(now) {
+                                codec.defer_refinement(now);
+                                continue;
+                            }
+                            match codec.refine(now) {
+                                Ok(Some(encoded)) => Pending::Encoded(encoded),
+                                _ => continue,
+                            }
+                        }
                         Work::Frame(mut job) => {
                             if !qos.lock().unwrap().can_encode() {
                                 let _ = output
@@ -312,7 +449,7 @@ impl Pool {
                             }
                             job.bitrate_percent = qos.lock().unwrap().bitrate_percent();
                             let result = codec.encode(&job);
-                            let event = match result {
+                            match result {
                                 Ok(Some(value)) => Pending::Encoded(Encoded {
                                     window: job.window.window_id,
                                     generation: job.generation,
@@ -324,17 +461,17 @@ impl Pool {
                                     window: job.window.window_id,
                                     generation: job.generation,
                                 },
-                            };
-                            let mut q = output.0.lock().unwrap();
-                            if q.closed {
-                                break;
                             }
-                            if q.push(event).is_err() {
-                                q.closed = true;
-                            }
-                            output.1.notify_one();
                         }
+                    };
+                    let mut q = output.0.lock().unwrap();
+                    if q.closed {
+                        break;
                     }
+                    if q.push(event).is_err() {
+                        q.closed = true;
+                    }
+                    output.1.notify_one();
                 }
             });
         }

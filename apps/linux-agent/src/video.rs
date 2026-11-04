@@ -744,8 +744,16 @@ fn full_color_pipeline(
     anyhow::ensure!(rate <= i32::MAX as u64, "color_mode_unavailable");
     let bitrate = (u64::from(width) * u64::from(height) * 12 * u64::from(fps) / 60)
         .clamp(4_000_000, 80_000_000);
+    // Capped quality mode can refine a still image instead of spending the
+    // entire allowance on motion and retaining a coarse ABR reference forever.
+    // Bitrate remains the VBV maximum; never impose a QP floor that exceeds it.
+    let quality = if color == paneferry_protocol::ColorMode::FullLuma {
+        "pass=qual quantizer=20"
+    } else {
+        ""
+    };
     let encoder = match kind {
-        EncoderKind::X264 => format!("x264enc name=encoder speed-preset=ultrafast tune=zerolatency threads=4 sliced-threads=true bframes=0 rc-lookahead=0 sync-lookahead=0 cabac=true bitrate={} vbv-buf-capacity=600 key-int-max=2147483647 option-string=scenecut=0:chroma-qp-offset=-2 byte-stream=true ! video/x-h264,profile=high", bitrate.div_ceil(1000)),
+        EncoderKind::X264 => format!("x264enc name=encoder {quality} speed-preset=ultrafast tune=zerolatency threads=4 sliced-threads=true bframes=0 rc-lookahead=0 sync-lookahead=0 cabac=true bitrate={} vbv-buf-capacity=600 key-int-max=2147483647 option-string=scenecut=0:chroma-qp-offset=-2 byte-stream=true ! video/x-h264,profile=high", bitrate.div_ceil(1000)),
         EncoderKind::OpenH264 => format!("openh264enc name=encoder usage-type=screen complexity=low rate-control=bitrate bitrate={bitrate} max-bitrate={} gop-size=2147483647 scene-change-detection=false multi-thread=4 enable-frame-skip=false",bitrate*2),
         EncoderKind::Va => bail!("full chroma GPU input unavailable"),
     };
@@ -1191,6 +1199,7 @@ mod tests {
             for color in [
                 paneferry_protocol::ColorMode::Compatible,
                 paneferry_protocol::ColorMode::FullAligned,
+                paneferry_protocol::ColorMode::FullLuma,
             ] {
                 let mut encoder =
                     Encoder::with_kind_color(384, 216, 77, 60, kind, Format::Bgrx, color).unwrap();

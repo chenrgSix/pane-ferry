@@ -22,8 +22,8 @@ struct Source {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     ensure!(
-        args.len() == 5,
-        "motion_quality SOURCE NEW_OUTPUT FPS PERCENT"
+        args.len() == 5 || (args.len() == 6 && args[5] == "--idle-repair"),
+        "motion_quality SOURCE NEW_OUTPUT FPS PERCENT [--idle-repair]"
     );
     let source = Path::new(&args[1]);
     let output = Path::new(&args[2]);
@@ -57,6 +57,9 @@ fn main() -> Result<()> {
         let size = color.dimensions(spec.width, spec.height)?;
         let mut packets = fs::File::create(output.join(format!("{name}.jsonl")))?;
         for (index, &offset) in spec.offsets.iter().enumerate() {
+            if args.len() == 6 && index == 128 {
+                encoder.set_bitrate_percent(100);
+            }
             ensure!(offset <= spec.page_height - spec.height);
             let image = Arc::new(video::Frame::from(CapturedImage {
                 width: spec.width,

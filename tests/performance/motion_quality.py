@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / 'apps/linux-client'))
 from video_color import unpack_nv12
 
 
-def source(folder, width, height):
+def source(folder, width, height, repair):
     page_height = height + 1024
     page = cairo.ImageSurface(cairo.FORMAT_RGB24, width, page_height)
     ink = cairo.Context(page)
@@ -42,7 +42,7 @@ def source(folder, width, height):
     page.flush()
     pixels = np.frombuffer(page.get_data(), np.uint8).reshape(page_height, width, 4).copy()
     offsets = [0 if i < 8 else ((i - 8)*19) % 1024 if i < 128 else (119*19) % 1024
-               for i in range(136)]
+               for i in range(144 if repair else 136)]
     (folder / 'page.bgrx').write_bytes(pixels.tobytes())
     spec = dict(width=width, height=height, page_height=page_height, offsets=offsets)
     (folder / 'source.json').write_text(json.dumps(spec))
@@ -98,12 +98,14 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--fps', type=int, choices=(30, 60), default=60)
     parser.add_argument('--percent', type=int, choices=(25, 100), default=100)
+    parser.add_argument('--idle-repair', action='store_true', help='16 identical repair frames at the normal budget after motion')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
-    pixels, offsets = source(args.output, 1536, 752)
+    pixels, offsets = source(args.output, 1536, 752, args.idle_repair)
     encoded = args.output / 'encoded'
     subprocess.run([str(args.encoder.resolve()), str(args.output), str(encoded),
-                    str(args.fps), str(args.percent)], check=True, timeout=120)
+                    str(args.fps), str(args.percent)] + (['--idle-repair'] if args.idle_repair else []),
+                   check=True, timeout=120)
     Gst.init(None)
     result = dict(schema=1, size=[1536, 752], fps=args.fps, bitrate_percent=args.percent,
                   boundary='offline synthetic pixels -> production encode -> CPU decode', variants={})

@@ -381,6 +381,103 @@ fn write_loop(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires Linux GStreamer; real idle worker, feedback and reference ordering"]
+    fn stable_pixels_are_refined_without_recapture_or_periodic_idrs() {
+        use std::io::{BufRead, BufReader};
+        let (writer, socket) = UnixStream::pair().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let output = Output::new(writer).unwrap();
+        let mut reader = BufReader::new(socket);
+        let read = |reader: &mut BufReader<UnixStream>| -> Value {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+        output
+            .enable_video_color(30, true, paneferry_protocol::ColorMode::FullLuma)
+            .unwrap();
+        let window = Window {
+            window_id: 1,
+            parent_id: None,
+            title: String::new(),
+            presentation: None,
+            role: "toplevel".into(),
+            x: 0,
+            y: 0,
+            width: 128,
+            height: 64,
+            scale_factor: 1,
+            geometry_revision: 1,
+            visible: true,
+        };
+        let mut created = serde_json::to_value(&window).unwrap();
+        created["type"] = json!("window.created");
+        output.message(created, "fixture").unwrap();
+        assert_eq!(read(&mut reader)["type"], "window.created");
+        let mut last = Value::Null;
+        for index in 0..3 {
+            let mut data = vec![128; 128 * 64 * 4];
+            data[0] = index;
+            let image = Arc::new(crate::video::Frame::from(CapturedImage {
+                width: 128,
+                height: 64,
+                data,
+                bpp: 32,
+                pad: 32,
+                little: true,
+                masks: (0xff0000, 0xff00, 0xff),
+            }));
+            output.frame(&window, image, "fixture").unwrap();
+            last = read(&mut reader);
+            assert_eq!(last["type"], "frame");
+            if index < 2 {
+                output.video_feedback(last["frame_id"].as_u64().unwrap());
+            }
+        }
+        reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(450)))
+            .unwrap();
+        assert!(
+            reader.read_line(&mut String::new()).is_err(),
+            "do not repair ahead of an unacknowledged frame"
+        );
+        output
+            .message(json!({"type":"node.info"}), "fixture")
+            .unwrap();
+        assert_eq!(
+            read(&mut reader)["type"],
+            "node.info",
+            "credit wait cannot block control output"
+        );
+        output.video_feedback(last["frame_id"].as_u64().unwrap());
+        reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        for _ in 0..16 {
+            let repaired = read(&mut reader);
+            assert_eq!(repaired["stream_id"], last["stream_id"]);
+            assert_eq!(repaired["key_frame"], false);
+            assert_eq!(repaired["geometry_revision"], 1);
+            output.video_feedback(repaired["frame_id"].as_u64().unwrap());
+        }
+        reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(350)))
+            .unwrap();
+        assert!(
+            reader.read_line(&mut String::new()).is_err(),
+            "finite repair must return to idle"
+        );
+        output
+            .message(json!({"type":"window.destroyed","window_id":1}), "fixture")
+            .unwrap();
+        assert_eq!(read(&mut reader)["type"], "window.destroyed");
+    }
+    #[test]
     fn feedback_pressure_drops_raw_work_keeps_control_and_recaptures_after_ack() {
         use std::io::{BufRead, BufReader};
         use std::sync::atomic::{AtomicUsize, Ordering};

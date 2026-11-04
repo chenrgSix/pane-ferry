@@ -71,6 +71,12 @@ impl VideoQos {
     pub fn can_encode(&self) -> bool {
         !self.feedback || self.pending.len() < 6
     }
+    pub fn can_refine(&self, now: Instant) -> bool {
+        self.activity == VideoActivity::Foreground
+            && (!self.feedback
+                || (self.pending.is_empty()
+                    && now.saturating_duration_since(self.last_feedback) < Duration::from_secs(1)))
+    }
     pub fn set_activity(&mut self, activity: VideoActivity, now: Instant) {
         // A deliberately paused/slow receiver is not a congested connection.
         self.configure(self.cap, self.feedback, now);
@@ -180,6 +186,21 @@ impl VideoQos {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_repair_requires_foreground_acknowledged_and_recent_progress() {
+        let now = Instant::now();
+        let mut state = VideoQos::new(now);
+        state.configure(30, true, now);
+        let id = state.sent(now).unwrap();
+        assert!(!state.can_refine(now + Duration::from_millis(300)));
+        state.acknowledge(id, now + Duration::from_millis(350));
+        assert!(state.can_refine(now + Duration::from_millis(400)));
+        assert!(!state.can_refine(now + Duration::from_secs(2)));
+        state.set_activity(VideoActivity::Background, now);
+        assert!(!state.can_refine(now));
+        state.set_activity(VideoActivity::Suspended, now);
+        assert!(!state.can_refine(now));
+    }
     #[test]
     fn activity_preserves_user_cap_and_does_not_count_intentional_idle_as_congestion() {
         let start = Instant::now();
