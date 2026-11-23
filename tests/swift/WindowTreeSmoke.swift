@@ -228,11 +228,38 @@ import AppKit
         natural.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification))
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         precondition(!originalMessages.contains { $0["type"] as? String == "window.configure" }, "local resize must not resize the source")
+        original.updateWindow(metadata(102, nil, "window", CGRect(x: 0, y: 0, width: 400, height: 300), 2), create: false)
+        precondition(natural.surface.bounds.size == NSSize(width: 600, height: 450), "unchanged source geometry preserves a local resize")
         original.updateWindow(metadata(102, nil, "window", CGRect(x: 0, y: 0, width: 500, height: 350), 2), create: false)
         precondition(natural.surface.bounds.size == NSSize(width: 500, height: 350), "source geometry changes must size the local window at source density")
+
+        func checkSourceFit(_ host: HostedWindow, width: Int, height: Int) {
+            let workArea = (host.window.screen ?? NSScreen.main!).visibleFrame
+            let available = host.window.contentRect(forFrameRect: workArea).size
+            let scale = min(1, available.width / CGFloat(width), available.height / CGFloat(height))
+            let size = host.surface.bounds.size
+            precondition(abs(size.width - CGFloat(width) * scale) < 1 && abs(size.height - CGFloat(height) * scale) < 1,
+                         "source mode must fit \(width)×\(height) proportionally in \(available), got \(size)")
+            let imageRect = host.surface.imageRect
+            precondition(size.width - imageRect.width < 1 && size.height - imageRect.height < 1,
+                         "the source image must fill the fitted content area")
+            precondition(workArea.insetBy(dx: -1, dy: -1).contains(host.window.frame),
+                         "fitted window \(host.window.frame) must stay inside the work area \(workArea)")
+        }
+        let wide = metadata(103, nil, "window", CGRect(x: 0, y: 0, width: 3800, height: 1900), 1)
+        original.updateWindow(wide, create: true)
+        let large = original.windows[103]!
+        checkSourceFit(large, width: 3800, height: 1900)
+        var tallSource = metadata(103, nil, "window", CGRect(x: 0, y: 0, width: 1900, height: 3800), 1)
+        tallSource["geometry_revision"] = 2
+        original.updateWindow(tallSource, create: false)
+        checkSourceFit(large, width: 1900, height: 3800)
+        precondition(!originalMessages.contains { $0["type"] as? String == "window.configure" }, "fitting a source window only changes local geometry")
+        large.closeLocally()
         natural.closeLocally(); original.windows.removeAll(); original.connected = false; original.stopping = true
         for host in app.windows.values { host.closeLocally() }
         app.windows.removeAll(); app.connected = false; app.stopping = true
+        print("PASS: source-sized Mac windows fit the work area at the source aspect ratio")
         print("PASS: source-relative nested overlays, fractional density, letterboxing, screen bounds, native overflow scrolling, bottom-item input, nested scroll anchors, passive tooltip hit testing, focus/resize isolation, dialogs, late parents, hidden/deleted owners and cycles")
     }
 }

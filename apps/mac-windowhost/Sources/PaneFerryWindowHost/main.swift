@@ -1061,7 +1061,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         host.revision = rev
         host.scaleMode = object["scale_mode"] as? String ?? "unknown"
         host.window.title = String((object["title"] as? String ?? "Linux 应用").prefix(512))
-        host.applyRemoteGeometry(width: w, height: h, rendering: rendering)
+        host.applyRemoteGeometry(width: w, height: h, rendering: rendering, initial: justCreated)
         if let parent = parentID { parents[id] = parent; host.relatedWindow = true }
         else { parents.removeValue(forKey: id); host.relatedWindow = false; host.window.parent?.removeChildWindow(host.window) }
         let visible = object["visible"] as? Bool ?? true

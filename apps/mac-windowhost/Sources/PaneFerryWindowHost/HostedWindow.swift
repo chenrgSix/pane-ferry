@@ -224,17 +224,16 @@ final class HostedWindow: NSObject, NSWindowDelegate {
         // Wait for source metadata before enabling input or showing old pixels.
         transmit(["type": "window.focus", "window_id": id])
     }
-    func applyRemoteGeometry(width: Int, height: Int, rendering: RenderGeometry) {
+    func applyRemoteGeometry(width: Int, height: Int, rendering: RenderGeometry, initial: Bool = false) {
         let sizeChanged = surface.remoteWidth != width || surface.remoteHeight != height
         let scaleChanged = self.rendering.scale != rendering.scale
         self.rendering = rendering
         surface.remoteWidth = width; surface.remoteHeight = height
-        // Original mode follows source geometry, including composed dialogs,
-        // without issuing a configure back to the source. Metadata-only updates
-        // must not undo a user's local-only resize.
-        if !relatedWindow && (popup || (preserveSourceSize && (sizeChanged || scaleChanged))) {
+        // Original mode fits the local window on arrival or a source geometry change.
+        // A metadata-only update preserves a user's local resize.
+        if !relatedWindow && (popup || (preserveSourceSize && (initial || sizeChanged || scaleChanged))) {
             applyingRemote = true
-            window.setContentSize(rendering.points(width: width, height: height))
+            sizeToSource(rendering.points(width: width, height: height), center: initial)
             applyingRemote = false
         }
         surface.needsDisplay = true
@@ -243,6 +242,26 @@ final class HostedWindow: NSObject, NSWindowDelegate {
         // and convert it using the newly reported source density only.
         if scaleChanged && fixedPixels == nil && !relatedWindow { windowDidResize(Notification(name: NSWindow.didResizeNotification)) }
         reconcileResolution()
+    }
+    private func sizeToSource(_ sourceSize: CGSize, center: Bool) {
+        guard !popup, let screen = window.screen ?? NSScreen.main else {
+            window.setContentSize(sourceSize)
+            return
+        }
+        let workArea = screen.visibleFrame
+        let available = window.contentRect(forFrameRect: workArea).size
+        let fit = min(1, available.width / sourceSize.width, available.height / sourceSize.height)
+        guard fit > 0 else {
+            window.setContentSize(sourceSize)
+            return
+        }
+        let contentSize = CGSize(width: sourceSize.width * fit, height: sourceSize.height * fit)
+        let frameSize = window.frameRect(forContentRect: CGRect(origin: .zero, size: contentSize)).size
+        let origin = center
+            ? CGPoint(x: workArea.midX - frameSize.width / 2, y: workArea.midY - frameSize.height / 2)
+            : CGPoint(x: window.frame.minX, y: window.frame.maxY - frameSize.height)
+        let frame = CGRect(origin: origin, size: frameSize)
+        window.setFrame(OverlayViewport(content: frame, available: workArea).frame, display: true)
     }
     private func cancelResolutionReconciliation() {
         reconciliationTimer?.invalidate(); reconciliationTimer = nil
