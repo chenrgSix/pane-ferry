@@ -6,6 +6,7 @@ struct ControllerInputSmoke {
         _ = NSApplication.shared
         verifyShortcutRelease()
         verifyReleaseAfterShrink()
+        verifyTrackpadScrolling()
         verifyRemoteClipboardShortcuts()
         verifyCut()
         verifyLogicalViewport()
@@ -149,6 +150,70 @@ struct ControllerInputSmoke {
         print("PASS: Retina point/pixel mapping, resize round trip and bounded render dimensions")
         print("PASS: automatic viewport resolution, live resize tracking, stale geometry isolation and manual/automatic switching")
         print("PASS: controller close detaches once; remote destruction stays local")
+    }
+
+    private static func verifyTrackpadScrolling() {
+        let surface = SurfaceView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let screenTop = NSScreen.screens[0].frame.maxY
+        var messages: [[String: Any]] = []
+        surface.transmit = { messages.append($0) }
+        func scroll(_ vertical: Int32 = 0, horizontal: Int32 = 0, phase: CGScrollPhase? = nil,
+                    momentum: CGMomentumScrollPhase = .none, units: CGScrollEventUnit = .pixel, inside: Bool = true) {
+            let wheel = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
+                                wheel1: vertical, wheel2: horizontal, wheel3: 0)!
+            if let phase { wheel.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue)) }
+            wheel.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(momentum.rawValue))
+            wheel.location = CGPoint(x: inside ? 100 : 300, y: screenTop - 100)
+            surface.scrollWheel(with: NSEvent(cgEvent: wheel)!)
+        }
+        func expect(_ steps: [Int], _ context: String) {
+            let buttons = messages.compactMap { $0["button"] as? Int }
+            precondition(messages.count == steps.count * 2 && buttons == steps.flatMap { [$0, $0] } &&
+                         messages.compactMap { $0["pressed"] as? Bool } == steps.flatMap { _ in [true, false] },
+                         "\(context): expected wheel steps \(steps), received button events \(buttons)")
+            messages.removeAll()
+        }
+
+        scroll(-1, phase: .began)
+        for _ in 0..<38 { scroll(-1, phase: .changed) }
+        expect([], "tiny deltas accumulate below one wheel step")
+        scroll(-1, phase: .changed)
+        expect([5], "40 one-point events send exactly one wheel step")
+        scroll(-35, phase: .changed)
+        scroll(phase: .ended)
+        scroll(-5, momentum: .begin)
+        for _ in 0..<20 { scroll(-1, momentum: .continuous) }
+        scroll(momentum: .end)
+        expect([5], "momentum shares the gesture's remainder and keeps its small tail below one step")
+
+        scroll(2, horizontal: 26, phase: .began)
+        scroll(15, horizontal: -1, phase: .changed)
+        scroll(1, horizontal: 14, phase: .changed)
+        scroll(25, phase: .changed)
+        expect([6, 4], "the dominant axes accumulate independently")
+        scroll(-30, phase: .began)
+        scroll(35, phase: .changed)
+        expect([], "opposite deltas cancel")
+        scroll(35, phase: .changed)
+        expect([4], "the new direction sends the correct wheel step")
+
+        scroll(-39, phase: .began)
+        scroll(phase: .ended)
+        scroll(-1, phase: .began)
+        scroll(-38, phase: .changed)
+        surface.releaseInput()
+        scroll(-1, phase: .changed)
+        scroll(-23, phase: .changed, inside: false)
+        scroll(-17, phase: .changed)
+        expect([], "gesture boundaries, input release and scrolling outside the image clear the remainder")
+
+        scroll(400, phase: .began)
+        scroll(1, phase: .changed)
+        expect([4, 4, 4, 4, 4], "large deltas are capped without queuing extra wheel steps")
+        scroll(-1, units: .line)
+        scroll(horizontal: -2, units: .line)
+        expect([5, 7, 7], "an ordinary mouse wheel sends full steps immediately")
+        print("PASS: AppKit trackpad accumulation, momentum, direction, bounds and ordinary mouse wheel")
     }
 
     private static func verifyRemoteResizeReconciliation() {

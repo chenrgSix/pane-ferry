@@ -6,7 +6,7 @@ let controllerTextLimit = 8 * 1024
 final class SurfaceView: NSView, NSTextInputClient {
     var remoteID: UInt32 = 0
     var overlay = false { didSet { if overlay != oldValue { updateTrackingAreas() } } }
-    var scrollOverflowLocally = false
+    var scrollOverflowLocally = false { didSet { preciseScrollRemainder = .zero } }
     var remoteWidth = 1
     var remoteHeight = 1
     var didDrawFrame: (() -> Void)?
@@ -37,6 +37,7 @@ final class SurfaceView: NSView, NSTextInputClient {
     private var heldModifiers: Set<UInt32> = []
     private var heldButtons: Set<Int> = []
     private var lastPointer = (x: 0, y: 0)
+    private var preciseScrollRemainder = CGPoint.zero
     private var tracking: NSTrackingArea?
     var imageRect: CGRect {
         // Metadata can precede its repaint. Fit the pixels actually on screen,
@@ -129,8 +130,12 @@ final class SurfaceView: NSView, NSTextInputClient {
         tracking = NSTrackingArea(rect: .zero, options: [activity, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(tracking!); super.updateTrackingAreas()
     }
+    private var hasCurrentInputGeometry: Bool {
+        guard let frame = displayFrame else { return true }
+        return frame.width == remoteWidth && frame.height == remoteHeight
+    }
     private func pointer(_ event: NSEvent, button: Int, pressed: Bool) {
-        if let image = displayFrame, image.width != remoteWidth || image.height != remoteHeight {
+        if !hasCurrentInputGeometry {
             // Do not click an old layout while the application is repainting.
             // Releases must still arrive so an in-progress drag cannot stick.
             if button > 0, !pressed, heldButtons.remove(button) != nil {
@@ -174,13 +179,37 @@ final class SurfaceView: NSView, NSTextInputClient {
             viewport.scrollWheel(with: event)
             return
         }
+        guard transmit != nil, hasCurrentInputGeometry, imageRect.contains(convert(event.locationInWindow, from: nil)) else {
+            preciseScrollRemainder = .zero
+            return
+        }
         let vertical = event.scrollingDeltaY
         let horizontal = event.scrollingDeltaX
-        let value = abs(vertical) >= abs(horizontal) ? vertical : horizontal
-        guard value != 0 else { return }
-        let button = abs(vertical) >= abs(horizontal) ? (value > 0 ? 4 : 5) : (value > 0 ? 6 : 7)
-        for _ in 0..<min(5, max(1, Int(abs(value) / (event.hasPreciseScrollingDeltas ? 10 : 1)))) {
-            pointer(event, button: button, pressed: true); pointer(event, button: button, pressed: false)
+        guard vertical.isFinite, horizontal.isFinite else { return }
+        let isVertical = abs(vertical) >= abs(horizontal)
+        let delta = isVertical ? vertical : horizontal
+        let steps: CGFloat
+        if event.hasPreciseScrollingDeltas {
+            if event.phase.contains(.began) { preciseScrollRemainder = .zero }
+            // A remote wheel step typically moves several lines. Accumulate
+            // precise deltas across the gesture and its momentum.
+            let pointsPerStep: CGFloat = 40
+            let axis = isVertical ? \CGPoint.y : \CGPoint.x
+            let total = preciseScrollRemainder[keyPath: axis] + delta
+            steps = abs(total) / pointsPerStep
+            preciseScrollRemainder[keyPath: axis] = total.truncatingRemainder(dividingBy: pointsPerStep)
+            if event.phase.contains(.cancelled) || !event.momentumPhase.intersection([.ended, .cancelled]).isEmpty {
+                preciseScrollRemainder = .zero
+            }
+        } else {
+            preciseScrollRemainder = .zero
+            steps = delta == 0 ? 0 : max(1, abs(delta))
+        }
+        let count = Int(min(5, steps))
+        let button = isVertical ? (delta > 0 ? 4 : 5) : (delta > 0 ? 6 : 7)
+        for _ in 0..<count {
+            pointer(event, button: button, pressed: true)
+            pointer(event, button: button, pressed: false)
         }
     }
     private func key(_ symbol: UInt32, _ down: Bool) { transmit?(["type": "input.key", "window_id": remoteID, "keysym": symbol, "pressed": down]) }
@@ -290,6 +319,7 @@ final class SurfaceView: NSView, NSTextInputClient {
         let y = max(0, min(lastPointer.y, remoteHeight - 1))
         for button in heldButtons { transmit?(["type": "input.pointer", "window_id": remoteID, "x": x, "y": y, "button": button, "pressed": false]) }
         heldButtons.removeAll()
+        preciseScrollRemainder = .zero
         releaseKeyboard()
         inputContext?.discardMarkedText(); unmarkText()
     }
