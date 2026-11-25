@@ -11,7 +11,11 @@ const source = readFileSync(new URL('../../apps/linux-agent/gnome-extension/virt
 function fixture({hold, fail, scale = 1} = {}) {
     const requests = [], pending = [], timers = [], unsafe = [], moves = [], handlers = new Map();
     const watched = new Set();
-    const localPointer = {add: name => watched.add(name), remove: name => watched.delete(name)};
+    const localPointer = {watchOutput(monitor) {
+        const name = monitor.get_connector();
+        watched.add(name);
+        return () => watched.delete(name);
+    }};
     let dying = false, monitor = 0, virtual = false, nextHandler = 0;
     const check = method => {
         if (dying || monitor < 0) { unsafe.push(method); throw new Error('native window is unmanaged'); }

@@ -211,6 +211,7 @@ class ParkingOutput:
     """
     CAST = 'org.gnome.Mutter.ScreenCast'
     DISPLAY = 'org.gnome.Mutter.DisplayConfig'
+    BRIDGE = 'io.paneferry.Windows'
 
     def __init__(self):
         import gi
@@ -220,10 +221,21 @@ class ParkingOutput:
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self.path = None
         self.connector = None
+        self.pointer_prepared = False
 
-    def call(self, bus, path, interface, method, args=None):
+    def call(self, bus, path, interface, method, args=None, timeout=2000):
         return self.bus.call_sync(bus, path, interface, method, args, None,
-                                 self.Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()
+                                 self.Gio.DBusCallFlags.NO_AUTO_START, timeout, None).unpack()
+
+    def pointer_request(self, op, **fields):
+        # An older or disabled bridge can still use the same parking output.
+        try:
+            reply, = self.call(self.BRIDGE, '/io/paneferry/Windows', self.BRIDGE + '1', 'Call',
+                               self.GLib.Variant('(s)', (json.dumps(dict(op=op, **fields)),)), timeout=300)
+            response = json.loads(reply)
+            return isinstance(response, dict) and isinstance(response.get('result'), dict)
+        except (self.GLib.Error, TypeError, ValueError):
+            return False
 
     def state(self):
         return self.call(self.DISPLAY, '/org/gnome/Mutter/DisplayConfig', self.DISPLAY, 'GetCurrentState')
@@ -252,6 +264,7 @@ class ParkingOutput:
             original = self.placements(before)
             if len(connectors) >= 8:
                 raise ValueError('page_scale_parking_unavailable')
+            self.pointer_prepared = self.pointer_request('prepare_pointer_output')
             self.path = self.call(self.CAST, '/org/gnome/Mutter/ScreenCast', self.CAST, 'CreateSession',
                                   self.GLib.Variant('(a{sv})', ({},)))[0]
             mode = {'size': self.GLib.Variant('(uu)', (4352, 2432)),
@@ -281,6 +294,8 @@ class ParkingOutput:
                         raise ValueError('page_scale_parking_unavailable')
                     self.connector = monitor[0][0]
                     self.position = position
+                    if self.pointer_prepared:
+                        self.pointer_request('guard_output', connector=self.connector, serial=monitor[0][3])
                     return x + 48, y + 48
                 time.sleep(.05)
             raise ValueError('page_scale_parking_unavailable')
@@ -297,14 +312,19 @@ class ParkingOutput:
         return left <= x and top <= y and x + width <= left + 4352 and y + height <= top + 2432
 
     def close(self):
-        if self.path:
-            path, self.path = self.path, None
-            self.call(self.CAST, path, self.CAST + '.Session', 'Stop')
-            for _ in range(40):
-                if self.connector not in self.placements(self.state()):
-                    return
-                time.sleep(.05)
-            raise ValueError('page_scale_restore_incomplete')
+        try:
+            if self.path:
+                path, self.path = self.path, None
+                self.call(self.CAST, path, self.CAST + '.Session', 'Stop')
+                for _ in range(40):
+                    if self.connector not in self.placements(self.state()):
+                        return
+                    time.sleep(.05)
+                raise ValueError('page_scale_restore_incomplete')
+        finally:
+            if self.pointer_prepared:
+                self.pointer_prepared = False
+                self.pointer_request('unguard_output')
 
 
 def select_target(port, bounds):

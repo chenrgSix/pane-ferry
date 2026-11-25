@@ -34,7 +34,7 @@ export class LocalPointer {
         this.manager = this.backend.get_monitor_manager();
         this.cursor = this.backend.get_cursor_tracker();
         this.seat = Clutter.get_default_backend().get_default_seat();
-        this.connectors = new Set();
+        this.outputs = new Set();
         this.layoutSignal = 0;
         this.positionSignal = 0;
         this.returnSource = 0;
@@ -47,21 +47,23 @@ export class LocalPointer {
         this.deviceSignal = this.backend.connect('last-device-changed', (_backend, device) => this.deviceChanged(device));
     }
 
-    add(connector) {
-        this.connectors.add(connector);
+    watchOutput(monitor) {
+        if (!monitor.is_virtual()) return null;
+        const output = {connector: monitor.get_connector(), serial: monitor.get_serial()};
+        this.outputs.add(output);
         this.updateLayout();
-        if (this.layoutSignal) return;
-        this.layoutSignal = this.manager.connect('monitors-changed', () => this.updateLayout());
-        if (this.lastPointerLocal ?? !this.seat.list_devices().some(d => drivesPointer(d) && !d.get_device_node())) {
-            this.lastPointerLocal = true;
-            this.startWatchingPosition();
+        if (!this.layoutSignal) {
+            this.layoutSignal = this.manager.connect('monitors-changed', () => this.updateLayout());
+            if (this.lastPointerLocal ?? !this.seat.list_devices().some(d => drivesPointer(d) && !d.get_device_node())) {
+                this.lastPointerLocal = true;
+                this.startWatchingPosition();
+            }
         }
-    }
-
-    remove(connector) {
-        if (!this.connectors.delete(connector)) return;
-        if (this.connectors.size) this.updateLayout();
-        else this.stopWatchingLayout();
+        return () => {
+            if (!this.outputs.delete(output)) return;
+            if (this.outputs.size) this.updateLayout();
+            else this.stopWatchingLayout();
+        };
     }
 
     deviceChanged(device) {
@@ -89,11 +91,14 @@ export class LocalPointer {
 
     updateLayout() {
         const desktop = new Set(), privateOutputs = new Set();
+        const watched = [...this.outputs];
         for (const monitor of this.manager.get_monitors()) {
             const connector = monitor.get_connector();
             const index = this.manager.get_monitor_for_connector(connector);
             if (index < 0) continue;
-            (this.connectors.has(connector) && monitor.is_virtual() ? privateOutputs : desktop).add(index);
+            const privateOutput = monitor.is_virtual() && watched.some(output =>
+                output.connector === connector && output.serial === monitor.get_serial());
+            (privateOutput ? privateOutputs : desktop).add(index);
         }
         const geometry = index => global.display.get_monitor_geometry(index);
         this.desktopAreas = [...desktop].map(geometry);
@@ -182,6 +187,6 @@ export class LocalPointer {
     destroy() {
         this.stopWatchingLayout();
         this.backend.disconnect(this.deviceSignal);
-        this.connectors.clear();
+        this.outputs.clear();
     }
 }

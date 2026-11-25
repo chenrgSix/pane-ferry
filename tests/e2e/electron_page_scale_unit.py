@@ -2,10 +2,12 @@
 """Recovery semantics without a desktop, account, or debug server."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -26,6 +28,56 @@ class TargetTests(unittest.TestCase):
         output.check()
         state = (2, [], [], {})
         with self.assertRaisesRegex(ValueError, 'page_scale_parking_lost'): output.check()
+
+    def test_parking_pointer_registration_and_fallback(self):
+        class BusError(Exception):
+            pass
+
+        desktop = ('DP-2', 'Fixture', 'Desktop', 'desktop-serial')
+        virtual = ('Meta-0', 'MetaVendor', 'Virtual remote monitor', 'virtual-serial')
+        desk_state = (1, [(desktop, [], {})], [(0, 0, 1, 0, True, [desktop], {})], {})
+        mode = ('4352x2432', 4352, 2432, 60, 1, [1], {'is-current': True})
+        added_state = (2, desk_state[1] + [(virtual, [mode], {})],
+                       desk_state[2] + [(1920, 0, 1, 0, False, [virtual], {})], {})
+        for bridge in ('ready', 'old', 'unavailable', 'stop-error'):
+            with self.subTest(bridge=bridge), tempfile.TemporaryFile() as lock:
+                output = helper.ParkingOutput.__new__(helper.ParkingOutput)
+                output.GLib = SimpleNamespace(Error=BusError, Variant=lambda _signature, value: value)
+                output.path = output.connector = None
+                output.pointer_prepared = False
+                states = iter([desk_state, added_state, desk_state])
+                output.state = lambda: next(states)
+                events = []
+
+                def call(bus, path, interface, method, args=None, timeout=2000):
+                    if bus == output.BRIDGE:
+                        self.assertLess(timeout, 2000)
+                        request = json.loads(args[0])
+                        events.append(request)
+                        if bridge == 'unavailable':
+                            raise BusError()
+                        return (json.dumps({'error': 'window_unavailable'} if bridge == 'old' else {'result': {}}),)
+                    events.append(method)
+                    if method == 'Stop' and bridge == 'stop-error':
+                        raise BusError()
+                    return ('/fixture/session',)
+
+                output.call = call
+                with patch.object(helper.os, 'open', return_value=os.dup(lock.fileno())):
+                    self.assertEqual(output.open(), (1968, 48))
+                if bridge == 'stop-error':
+                    with self.assertRaises(BusError):
+                        output.close()
+                else:
+                    output.close()
+                output.close()
+                expected = [{'op': 'prepare_pointer_output'}, 'CreateSession', 'RecordVirtual', 'Start']
+                if bridge in ('ready', 'stop-error'):
+                    expected.append({'op': 'guard_output', 'connector': 'Meta-0', 'serial': 'virtual-serial'})
+                expected.append('Stop')
+                if bridge in ('ready', 'stop-error'):
+                    expected.append({'op': 'unguard_output'})
+                self.assertEqual(events, expected)
 
     def test_output_teardown_follows_geometry_restore_even_if_renderer_is_lost(self):
         events = []

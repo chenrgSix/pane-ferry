@@ -32,12 +32,17 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     const secondary = {x: 0, y: 0, width: 200, height: 200};
     const virtual = {x: 200, y: 0, width: 400, height: 300};
     const connectors = new Map([['DP-1', 0], ['DP-2', 1], ['Meta-0', 2]]);
+    const serials = new Map();
     let position = {x: -32.25, y: 50}, modifiers = 0, reads = 0, nextSource = 0;
     const cursor = {...signals(), get_pointer() { reads++; return [position, modifiers]; }};
+    const monitor = name => ({
+        get_connector: () => name,
+        get_serial: () => serials.get(name) ?? name,
+        is_virtual: () => name.startsWith('Meta-'),
+    });
     const manager = {
         ...signals(),
-        get_monitors: () => [...connectors.keys()].map(name =>
-            ({get_connector: () => name, is_virtual: () => name.startsWith('Meta-')})),
+        get_monitors: () => [...connectors.keys()].map(monitor),
         get_monitor_for_connector: name => connectors.get(name) ?? -1,
     };
     const backend = {...signals(), get_monitor_manager: () => manager, get_cursor_tracker: () => cursor};
@@ -82,7 +87,8 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
         }
     }
     return {
-        pointer, warps, cursor, sessionMode, connectors,
+        pointer, warps, cursor, sessionMode, connectors, serials,
+        watch: connector => pointer.watchOutput(monitor(connector)),
         reads: () => reads,
         pending: () => sources.size,
         subscriptions: () => backend.count() + manager.count() + cursor.count(),
@@ -106,7 +112,7 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
 {
     const f = fixture({existingRemote: true});
     f.deviceChanged(mouse);
-    f.pointer.add('Meta-0');
+    const unwatch = f.watch('Meta-0');
     f.move(120, 70);
     f.move(250, 70);
     f.flush();
@@ -119,15 +125,15 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     f.flush();
     assert.deepEqual(f.warps.at(-1), [199, 82], 'after a warp, the same mouse continues to follow the edge');
 
-    f.pointer.remove('Meta-0');
-    f.pointer.add('Meta-0');
+    unwatch();
+    f.watch('Meta-0');
     f.move(201, 83);
     f.flush();
     assert.deepEqual(f.warps.at(-1), [199, 83], 'recreated output keeps the active local source');
 }
 {
     const f = fixture({existingRemote: true});
-    f.pointer.add('Meta-0');
+    f.watch('Meta-0');
     f.move(245, 75);
     f.flush();
     assert.deepEqual(f.warps, [], 'an already active remote pointer can continue without a device change');
@@ -137,7 +143,7 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
 }
 {
     const f = fixture();
-    f.pointer.add('Meta-0');
+    const unwatch = f.watch('Meta-0');
     f.move(250, 60);
     f.deviceChanged(remote);
     f.flush();
@@ -161,15 +167,15 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     f.flush();
     assert.equal(f.warps.length, 1, 'keyboard activity leaves pointer focus alone');
 
-    f.pointer.remove('Meta-0');
-    f.pointer.add('Meta-0');
+    unwatch();
+    f.watch('Meta-0');
     f.move(300, 110);
     f.flush();
     assert.equal(f.warps.length, 1, 'reopening while the remote device is active preserves remote motion');
 }
 {
     const f = fixture();
-    f.pointer.add('Meta-0');
+    f.watch('Meta-0');
     f.deviceChanged(touchpad);
     f.move(120, 70);
     f.move(250, 70, heldButton);
@@ -194,7 +200,7 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
 {
     const f = fixture();
     f.deviceChanged(remote);
-    f.pointer.add('Meta-0');
+    f.watch('Meta-0');
     f.move(250, 80, heldButton);
     f.deviceChanged(mouse);
     f.flush();
@@ -217,7 +223,7 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
 {
     const f = fixture();
     f.deviceChanged(remote);
-    f.pointer.add('Meta-0');
+    f.watch('Meta-0');
     f.connectors.delete('DP-1');
     f.layoutChanged();
     f.move(250, 80);
@@ -235,16 +241,16 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     const f = fixture();
     f.connectors.set('Meta-1', 1);
     f.connectors.delete('DP-2');
-    f.pointer.add('Meta-0');
-    f.pointer.add('Meta-1');
+    const unwatchFirst = f.watch('Meta-0');
+    const unwatchLast = f.watch('Meta-1');
     f.connectors.delete('Meta-0');
-    f.pointer.remove('Meta-0');
+    unwatchFirst();
     f.move(100, 80);
     f.deviceChanged(mouse);
     f.flush();
     assert.deepEqual(f.warps, [[-1, 80]], 'another private output stays guarded after release');
     f.move(120, 80);
-    f.pointer.remove('Meta-1');
+    unwatchLast();
     f.flush();
     assert.equal(f.warps.length, 1, 'the last release cancels a queued return');
     assert.equal(f.subscriptions(), 1, 'only the input-source observer stays armed for reconnect');
@@ -254,12 +260,29 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
 {
     const f = fixture({constrainWarp: true});
     f.deviceChanged(mouse);
-    f.pointer.add('Meta-0');
+    f.watch('Meta-0');
     f.move(250, 80);
     f.flush();
     f.positionInvalidated();
     f.deviceChanged(compositor);
     f.flush();
     assert.equal(f.warps.length, 1, 'a constrained warp does not keep retrying its own synthetic event');
+}
+{
+    const f = fixture();
+    f.deviceChanged(mouse);
+    const unwatchFirst = f.watch('Meta-0');
+    const unwatchSecond = f.watch('Meta-0');
+    unwatchFirst();
+    unwatchFirst();
+    f.move(240, 60);
+    f.flush();
+    assert.deepEqual(f.warps, [[199, 60]], 'releasing one registration keeps the other watch');
+    f.serials.set('Meta-0', 'replacement');
+    f.layoutChanged();
+    f.move(260, 70);
+    f.flush();
+    assert.equal(f.warps.length, 1, 'a foreign output reusing the connector stays accessible');
+    unwatchSecond();
 }
 console.log('PASS: initial and reconnected pointer handoff, edge clamp, remote motion, button release and teardown');

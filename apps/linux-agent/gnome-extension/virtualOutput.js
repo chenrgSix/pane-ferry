@@ -101,7 +101,7 @@ export class VirtualOutput {
                     const index = this.manager.get_monitor_for_connector(connector);
                     if (index >= 0) {
                         this.connector = connector;
-                        this.localPointer.add(connector);
+                        this.unwatchPointer = this.localPointer.watchOutput(added[0]);
                         if (this.requireRoot().is_fullscreen()) this.requireRoot().unmake_fullscreen();
                         this.requireRoot().unmaximize();
                         this.requireRoot().move_to_monitor(index);
@@ -182,6 +182,7 @@ export class VirtualOutput {
                 await delay(25);
             }
         }
-        if (connector) this.localPointer.remove(connector);
+        this.unwatchPointer?.();
+        this.unwatchPointer = null;
     }
 }
