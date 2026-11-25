@@ -10,6 +10,8 @@ const source = readFileSync(new URL('../../apps/linux-agent/gnome-extension/virt
 
 function fixture({hold, fail, scale = 1} = {}) {
     const requests = [], pending = [], timers = [], unsafe = [], moves = [], handlers = new Map();
+    const watched = new Set();
+    const localPointer = {add: name => watched.add(name), remove: name => watched.delete(name)};
     let dying = false, monitor = 0, virtual = false, nextHandler = 0;
     const check = method => {
         if (dying || monitor < 0) { unsafe.push(method); throw new Error('native window is unmanaged'); }
@@ -48,14 +50,20 @@ function fixture({hold, fail, scale = 1} = {}) {
         timeout_add(_priority, _ms, callback) { timers.push(callback); }};
     const VirtualOutput = vm.runInNewContext(source + '\nVirtualOutput;',
         {Gio, GLib, global: {backend: {get_monitor_manager: () => manager}}});
-    return {VirtualOutput, root, requests, pending, timers, unsafe, moves, handlers,
+    return {output: () => new VirtualOutput(root, null, localPointer),
+        watched, requests, pending, timers, unsafe, moves, handlers,
         dying(clearMonitor = true) {
             dying = true;
             for (const {signal, callback} of handlers.values()) if (signal === 'unmanaging') callback();
             if (clearMonitor) monitor = -1;
         },
         loseMonitor() { monitor = -1; },
-        assertClean() { assert.deepEqual(unsafe, []); assert.equal(handlers.size, 0); assert.equal(virtual, false); },
+        assertClean() {
+            assert.deepEqual(unsafe, []);
+            assert.equal(handlers.size, 0);
+            assert.equal(virtual, false);
+            assert.equal(watched.size, 0);
+        },
     };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -63,15 +71,16 @@ let passed = 0;
 async function test(name, run) { await run(); passed++; console.log('PASS:', name); }
 
 await test('normal release restores a living window and repeated close stops exactly once', async () => {
-    const f = fixture(), output = new f.VirtualOutput(f.root);
+    const f = fixture(), output = f.output();
     await output.open(1);
+    assert.deepEqual([...f.watched], ['Meta-0']);
     await Promise.all([output.close(), output.close()]);
     assert.deepEqual(f.moves, [1, 0]);
     assert.equal(f.requests.filter(x => x === 'Stop').length, 1);
     f.assertClean();
 });
 for (const clearMonitor of [false, true]) await test(`unmanaging forbids native restore, monitor cleared=${clearMonitor}`, async () => {
-    const f = fixture(), output = new f.VirtualOutput(f.root);
+    const f = fixture(), output = f.output();
     await output.open(1);
     f.dying(clearMonitor);
     await output.close();
@@ -80,7 +89,7 @@ for (const clearMonitor of [false, true]) await test(`unmanaging forbids native 
     f.assertClean();
 });
 await test('monitor absence is also checked immediately before restore', async () => {
-    const f = fixture(), output = new f.VirtualOutput(f.root);
+    const f = fixture(), output = f.output();
     await output.open(1);
     f.loseMonitor();
     await output.close();
@@ -89,11 +98,11 @@ await test('monitor absence is also checked immediately before restore', async (
 });
 await test('reject a stale root before registering signals or provisioning', async () => {
     const f = fixture(); f.loseMonitor();
-    assert.throws(() => new f.VirtualOutput(f.root), /window_unavailable/);
+    assert.throws(() => f.output(), /window_unavailable/);
     assert.deepEqual(f.requests, []); f.assertClean();
 });
 for (const hold of ['CreateSession', 'RecordVirtual', 'Start']) await test(`window closes while awaiting ${hold}`, async () => {
-    const f = fixture({hold}), output = new f.VirtualOutput(f.root);
+    const f = fixture({hold}), output = f.output();
     const opening = assert.rejects(output.open(1), /window_unavailable/);
     await tick(); assert.equal(f.pending.length, 1);
     f.dying();
@@ -105,21 +114,21 @@ for (const hold of ['CreateSession', 'RecordVirtual', 'Start']) await test(`wind
     f.assertClean();
 });
 await test('window closes during client repaint wait', async () => {
-    const f = fixture(), output = new f.VirtualOutput(f.root);
+    const f = fixture(), output = f.output();
     const opening = assert.rejects(output.open(2), /window_unavailable/);
     await tick(); assert.equal(f.timers.length, 1);
     f.dying(); const closing = output.close(); f.timers.shift()();
     await opening; await closing; f.assertClean();
 });
 await test('idle release retains its own lifetime observer while close is pending', async () => {
-    const f = fixture(), output = new f.VirtualOutput(f.root);
+    const f = fixture(), output = f.output();
     await output.open(1);
     const closing = output.close();
     f.dying(false);
     await closing; assert.deepEqual(f.moves, [1]); f.assertClean();
 });
 await test('failed acquisition still stops the cast session and disconnects observers', async () => {
-    const f = fixture({fail: 'RecordVirtual'}), output = new f.VirtualOutput(f.root);
+    const f = fixture({fail: 'RecordVirtual'}), output = f.output();
     await assert.rejects(output.open(1), /injected/);
     await output.close();
     assert.equal(f.requests.filter(x => x === 'Stop').length, 1); f.assertClean();

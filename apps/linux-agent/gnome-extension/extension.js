@@ -8,6 +8,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {VirtualOutput, delay} from './virtualOutput.js';
 import {ApplicationScene} from './applicationScene.js';
+import {LocalPointer} from './localPointer.js';
 import {TextInput} from './textInput.js';
 import {windowKind, preservesPopupFocus} from './windowPresentation.js';
 
@@ -17,6 +18,7 @@ const XML = `<node><interface name="io.paneferry.Windows1"><method name="Call"><
 export default class PaneFerry extends Extension {
     enable() {
         this.leases = new Map();
+        this.localPointer = new LocalPointer();
         this.textInput = new TextInput();
         this.idleTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
             const now = GLib.get_monotonic_time();
@@ -56,6 +58,7 @@ export default class PaneFerry extends Extension {
         if (this.name) Gio.bus_unown_name(this.name);
         this.object?.unexport();
         for (const token of this.leases?.keys() ?? []) this.release(token);
+        this.localPointer?.destroy();
         this.object = null; this.ownerSignal = 0; this.name = 0;
     }
     release(token) {
@@ -90,7 +93,7 @@ export default class PaneFerry extends Extension {
                 await delay(25);
             }
         }
-        lease.output = new VirtualOutput(lease.root, lease.canvas);
+        lease.output = new VirtualOutput(lease.root, lease.canvas, this.localPointer);
         lease.opening = (async () => {
             await lease.output.open(lease.scale);
             if (lease.cancelled) throw new Error('window_unavailable');

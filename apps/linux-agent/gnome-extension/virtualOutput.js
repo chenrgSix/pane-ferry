@@ -26,8 +26,9 @@ export function delay(milliseconds) {
 // client redraws its own buffers. No screenshot resampling or application flags.
 // RecordWindow still captures only the leased window, never this whole output.
 export class VirtualOutput {
-    constructor(root, canvas = null) {
+    constructor(root, canvas, localPointer) {
         this.canvas = canvas;
+        this.localPointer = localPointer;
         if (root.get_monitor() < 0) throw new Error('window_unavailable');
         this.root = root;
         this.original = root.get_frame_rect();
@@ -100,6 +101,7 @@ export class VirtualOutput {
                     const index = this.manager.get_monitor_for_connector(connector);
                     if (index >= 0) {
                         this.connector = connector;
+                        this.localPointer.add(connector);
                         if (this.requireRoot().is_fullscreen()) this.requireRoot().unmake_fullscreen();
                         this.requireRoot().unmaximize();
                         this.requireRoot().move_to_monitor(index);
@@ -180,5 +182,6 @@ export class VirtualOutput {
                 await delay(25);
             }
         }
+        if (connector) this.localPointer.remove(connector);
     }
 }
