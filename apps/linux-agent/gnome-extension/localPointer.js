@@ -179,7 +179,10 @@ export class LocalPointer {
     }
 
     blocksRemote(monitor) {
-        if (!this.privateMonitors.has(monitor)) return false;
+        return this.privateMonitors.has(monitor) && this.localActive();
+    }
+
+    localActive() {
         if (GLib.get_monotonic_time() - this.lastLocalInput < localPriorityMs * 1000) return true;
         // Consecutive events from one device do not emit last-device-changed.
         // The idle monitor also covers a stationary wheel or touchpad scroll.
@@ -189,7 +192,8 @@ export class LocalPointer {
         }
         if (!this.lastPointerLocal) return false;
         const [point, modifiers] = this.cursor.get_pointer();
-        return !!(modifiers & buttons) && this.desktopAreas.some(area => contains(area, point));
+        return !!(modifiers & buttons) &&
+            (!this.privateMonitors.size || this.desktopAreas.some(area => contains(area, point)));
     }
 
     cancelReturn() {

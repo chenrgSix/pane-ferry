@@ -44,7 +44,15 @@ def verify(peer, sock, env, state, app, fixture, scratch, log, start, wait, Peer
                 remote.until('frame')
                 source_scale = json.loads(record.read_text())['scale']
                 assert source_scale == (wayland_scale if kind == 'Wayland' else 1), (kind, source_scale)
-                for width, height in [(1470, 802), (900, 700), (900, 600), (1470, 900), (700, 500)]:
+                in_place = info['native'] and wayland_scale == 1 and info['bridge_version'] >= 10
+                if in_place:
+                    unchanged = next(w for w in bridge.call(op='list')['result'] if w['pid'] == process.pid)
+                    assert (unchanged['x'], unchanged['y']) == (info['x'], info['y'])
+                    assert monitor_layout() == original_layout, '1x window acquired a private output'
+                sizes = [(1470, 802), (900, 700), (900, 600), (1470, 900), (700, 500)]
+                if in_place:
+                    sizes = sizes[:3] + [(2000, 850), (700, 500)]
+                for width, height in sizes:
                     # This is the Mac receiver's wire contract: logical size
                     # times existing SOURCE scale, without a viewport/DPI op.
                     pixels = (width * scale, height * scale)
@@ -64,6 +72,11 @@ def verify(peer, sock, env, state, app, fixture, scratch, log, start, wait, Peer
                         backing = wait(lambda: x11_backing(process, identity, width, height))
                     assert json.loads(record.read_text())['scale'] == source_scale
                     assert json.loads(record.read_text())['text'] == original_text and process.poll() is None
+                    if in_place:
+                        if width == 2000:
+                            assert len(monitor_layout()) == len(original_layout) + 1
+                        elif (width, height) != (700, 500):
+                            assert monitor_layout() == original_layout
                     if (width, height) == (900, 700):
                         # The GTK child is allocated after the source window
                         # resize, proving the application laid out new content.

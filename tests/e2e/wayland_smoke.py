@@ -178,8 +178,10 @@ try:
             # Private compositor only: move a virtual pointer over a known flat
             # background so decoded H264 can prove the cursor is embedded.
             extension = ext/'extension.js'
-            source = extension.read_text().replace("import Gio from 'gi://Gio';",
-                "import Gio from 'gi://Gio';\nimport Clutter from 'gi://Clutter';\nimport Cogl from 'gi://Cogl';")
+            source = extension.read_text()
+            if "import Clutter from 'gi://Clutter';" not in source:
+                source = "import Clutter from 'gi://Clutter';\n" + source
+            source = "import Cogl from 'gi://Cogl';\n" + source
             source = source.replace('const r = JSON.parse(encoded);', '''const r = JSON.parse(encoded);
             if (r.op === 'test_desktop_setup') {
                 Main.overview.hide();

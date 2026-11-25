@@ -12,6 +12,7 @@ function fixture(native = false) {
         get_id: () => 7, get_stable_sequence: () => 7, get_window_type: () => types.NORMAL,
         connect: () => 1, disconnect: () => {},
         get_monitor: () => 1,
+        get_compositor_private: () => ({get_resource_scale: () => 1}),
         get_transient_for: () => null, is_override_redirect: () => false,
         get_frame_rect: () => ({x: 0, y: 0, width: 800, height: 600}),
         get_client_content_rect: () => ({x: 0, y: 0, width: 800, height: 600}),
@@ -19,12 +20,14 @@ function fixture(native = false) {
         get_work_area_current_monitor: () => ({x: 0, y: 0, width: 1920, height: 1080})};
     const main = {sessionMode: {isLocked: false, currentMode: 'user'}, activateWindow(w) { activations.push(w); }};
     const activations = [], windows = [root];
+    const stage = {get_actor_at_pos: () => ({meta_window: root})};
     const display = {focus_window: null, sort_windows_by_stacking: value => value};
     const ShellBridge = vm.runInNewContext(source + '\nPaneFerry;', {
         Extension: class {}, Gio: {}, GLib: {get_monotonic_time: () => ++now, uuid_string_random: () => `token-${++now}`,
             Variant: class { constructor(_signature, value) { this.value = value; } }},
         Meta: {WindowClientType: {WAYLAND: 1, X11: 2}, WindowType: types},
-        Main: main, global: {get_window_actors: () => windows.map(meta_window => ({meta_window})), display}, windowKind, preservesPopupFocus, console,
+        Clutter: {PickMode: {REACTIVE: 1}},
+        Main: main, global: {get_window_actors: () => windows.map(meta_window => ({meta_window})), display, stage}, windowKind, preservesPopupFocus, console,
     });
     const bridge = new ShellBridge();
     bridge.describe = w => ({window_id: w.get_stable_sequence()});
@@ -37,7 +40,7 @@ function fixture(native = false) {
         });
         return {promise, replies};
     }
-    return {bridge, lease, root, main, display, activations, windows, call};
+    return {bridge, lease, root, main, display, stage, activations, windows, call};
 }
 for (const native of [false, true]) {
     const f = fixture(native);
@@ -155,3 +158,27 @@ for (const scene of [false, true]) {
     assert.equal(located, Number(scene));
 }
 console.log('PASS: pointer priority and scoped geometry share a synchronous call; blocked clicks leave focus alone');
+
+{
+    const f = fixture(true);
+    f.bridge.describe = () => ({width: 800, height: 600, max_width: 1600, max_height: 900});
+    f.bridge.leases.clear();
+    f.bridge.ensureOutput = () => { throw new Error('ordinary window should stay on its monitor'); };
+    const acquired = f.call('acquire', {id: '7', pid: 123, scale: 1, in_place: true});
+    assert.equal(acquired.replies[0].result.on_desktop, true);
+    await acquired.promise;
+    const token = acquired.replies[0].result.token;
+    const point = {token, x: 8, y: 30, width: 800, height: 600};
+    let localActive = false;
+    f.bridge.localPointer = {localActive: () => localActive};
+    const result = f.call('pointer_target', point);
+    assert.deepEqual(result.replies, [{result: {point: {x: 8, y: 30}}}]);
+    await result.promise;
+    const foreign = {...f.root, get_stable_sequence: () => 8};
+    f.stage.get_actor_at_pos = () => ({meta_window: foreign});
+    assert.deepEqual(f.call('pointer_target', point).replies, [{result: {blocked: true}}]);
+    localActive = true;
+    assert.deepEqual(f.call('pointer_target', {...point, focus: true}).replies, [{result: {blocked: true}}]);
+    assert.equal(f.activations.length, 0);
+}
+console.log('PASS: ordinary Wayland stays on its monitor; covered coordinates and an active local pointer block injection');

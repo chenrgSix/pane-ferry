@@ -46,6 +46,8 @@ pub struct Info {
     pub buffer_y: i32,
     pub buffer_width: u32,
     pub buffer_height: u32,
+    #[serde(default)]
+    pub capture_size: Option<[u32; 2]>,
     pub max_width: u32,
     pub max_height: u32,
     pub parent_id: Option<u32>,
@@ -122,6 +124,15 @@ pub struct Target {
     pub icon: Option<String>,
 }
 impl Target {
+    fn acquire_request(&self, scale: u8, scene: Option<paneferry_protocol::SceneSize>) -> Value {
+        let mut request = json!({"op":"acquire", "id":self.info.id, "pid":self.identity.pid,
+            "scale":scale,"scene":scene});
+        if self.info.bridge_version >= 10 {
+            request["in_place"] = json!(true);
+        }
+        request
+    }
+
     pub fn id(&self) -> String {
         format!(
             "wayland-{}-{}-{}",
@@ -311,8 +322,10 @@ impl Backend {
         // Forcing 2 here makes a normal 1x attachment render/encode four times
         // as many pixels, then advertises that forced density back to clients.
         let mut rpc = Rpc::new()?;
-        rpc.call(json!({"op":"acquire", "id":target.info.id, "pid":target.identity.pid,"scale":scale,"scene":scene}))?;
-        rpc.call(json!({"op":"focus", "window_id":target.info.window_id}))?;
+        let lease = rpc.call(target.acquire_request(scale, scene))?;
+        if lease["on_desktop"] != true || target.info.minimized {
+            rpc.call(json!({"op":"focus", "window_id":target.info.window_id}))?;
+        }
         let keymap =
             X11::connect_existing(desktop.display, &desktop.authority, target.identity.pid)?;
         let cancel = rpc.wire.get_ref().try_clone()?;
@@ -695,7 +708,7 @@ impl WindowBackend for Backend {
                 // GNOME disables user extensions while locked. Reacquire only
                 // this compositor ID and original process after unlock.
                 let mut rpc = Rpc::new()?;
-                rpc.call(json!({"op":"acquire", "id":self.target.info.id, "pid":self.target.identity.pid,"scale":self.scale,"scene":self.scene}))?;
+                rpc.call(self.target.acquire_request(self.scale, self.scene))?;
                 self.streams.get_mut().clear();
                 let cancel = rpc.wire.get_ref().try_clone()?;
                 let notify = self.frame_wake.clone();
@@ -768,6 +781,16 @@ impl WindowBackend for Backend {
                 Err(_) if id != self.target.info.window_id => continue,
                 Err(error) => return Err(error),
             }
+            // Mutter fixes RecordWindow's buffer size at creation. A move
+            // to a larger output (including a resize-induced promotion)
+            // cannot reuse the previous node's capture geometry.
+            if self.infos.get(&id).is_some_and(|old| {
+                info.capture_size.is_some()
+                    && (old.capture_size != info.capture_size || old.scale != info.scale)
+            }) && streams.remove(&id).is_some()
+            {
+                self.call("stop_capture", id)?;
+            }
             if let std::collections::hash_map::Entry::Vacant(entry) = streams.entry(id) {
                 let reply = match self.call("capture", id) {
                     Ok(reply) => reply,
@@ -775,6 +798,14 @@ impl WindowBackend for Backend {
                     Err(error) => return Err(error),
                 };
                 if reply["pending"] == true {
+                    if let Some(previous) = self.windows.get(&id) {
+                        // Keep the receiver associated with the same window
+                        // while the replacement PipeWire node is pending.
+                        let mut window = previous.clone();
+                        window.visible = !info.minimized;
+                        windows.insert(id, window);
+                        current.insert(id, info);
+                    }
                     continue;
                 }
                 let node = u32::try_from(
@@ -913,7 +944,7 @@ impl WindowBackend for Backend {
         Ok(())
     }
     fn focus(&self, id: u32) -> Result<()> {
-        if self.known(id)?.is_popup() {
+        if self.known(id)?.is_popup() && self.target.info.bridge_version < 10 {
             return Ok(());
         }
         self.call("focus", id)?;
@@ -974,9 +1005,9 @@ impl WindowBackend for Backend {
             }
             return Ok(());
         }
-        if scene {
-            let x = i32::try_from(position["x"].as_i64().context("wayland_bridge_failed")?)?;
-            let y = i32::try_from(position["y"].as_i64().context("wayland_bridge_failed")?)?;
+        if let Some(point) = position.get("point").or(scene.then_some(&position)) {
+            let x = i32::try_from(point["x"].as_i64().context("wayland_bridge_failed")?)?;
+            let y = i32::try_from(point["y"].as_i64().context("wayland_bridge_failed")?)?;
             return self.input.pointer(x, y, button, pressed);
         }
         // Use geometry from the compositor immediately before injecting input.

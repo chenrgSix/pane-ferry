@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 const BUS = 'org.gnome.Mutter.ScreenCast';
 const PATH = '/org/gnome/Mutter/ScreenCast';
 const SESSION = `${BUS}.Session`;
+export const applicationOutputSize = [4352, 2432];
 let provisioning = Promise.resolve();
 
 function call(path, iface, method, parameters = null) {
@@ -83,7 +84,7 @@ export class VirtualOutput {
             this.requireRoot();
             // Fixed envelope avoids output hotplug during every live resize.
             // It includes headroom for shadows around the 4096x2160 viewport.
-            const mode = {size: new GLib.Variant('(uu)', this.canvas ? [this.canvas.width, this.canvas.height] : [4352, 2432]),
+            const mode = {size: new GLib.Variant('(uu)', this.canvas ? [this.canvas.width, this.canvas.height] : applicationOutputSize),
                 'refresh-rate': new GLib.Variant('d', 60),
                 'is-preferred': new GLib.Variant('b', true),
                 'preferred-scale': new GLib.Variant('d', scale)};

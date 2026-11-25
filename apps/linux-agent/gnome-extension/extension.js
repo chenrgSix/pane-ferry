@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -6,7 +7,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {VirtualOutput, delay} from './virtualOutput.js';
+import {VirtualOutput, applicationOutputSize, delay} from './virtualOutput.js';
 import {ApplicationScene} from './applicationScene.js';
 import {LocalPointer} from './localPointer.js';
 import {TextInput} from './textInput.js';
@@ -75,7 +76,7 @@ export default class PaneFerry extends Extension {
         // Awaiting even an already-resolved Promise yields to the shell's main
         // loop. Input and geometry queries need no such turn when this lease
         // has no Wayland output to provision, or its output is already ready.
-        if ((!lease.canvas && lease.root.get_client_type() !== Meta.WindowClientType.WAYLAND) ||
+        if (lease.onDesktop || (!lease.canvas && lease.root.get_client_type() !== Meta.WindowClientType.WAYLAND) ||
             (lease.output && !lease.opening && !lease.suspending)) return null;
         return this.ensureOutput(lease);
     }
@@ -122,7 +123,7 @@ export default class PaneFerry extends Extension {
         const monitor = global.display.get_monitor_geometry(w.get_monitor());
         const parent = w.get_transient_for();
         const app = Shell.WindowTracker.get_default().get_window_app(w);
-        return {bridge_version: 9, id: String(w.get_id()), window_id: w.get_stable_sequence(), pid: w.get_pid(),
+        return {bridge_version: 10, id: String(w.get_id()), window_id: w.get_stable_sequence(), pid: w.get_pid(),
             window_kind: windowKind(w, Meta.WindowType), stack_order: order,
             app_id: app?.get_id() ?? '', name: app?.get_name() ?? w.get_wm_class() ?? '',
             title: Array.from(w.get_title() ?? '').slice(0, 256).join(''), native: w.get_client_type() === Meta.WindowClientType.WAYLAND,
@@ -130,6 +131,7 @@ export default class PaneFerry extends Extension {
             x: frame.x, y: frame.y, width: frame.width, height: frame.height,
             client_x: client.x, client_y: client.y, client_width: client.width, client_height: client.height,
             buffer_x: buffer.x, buffer_y: buffer.y, buffer_width: buffer.width, buffer_height: buffer.height,
+            capture_size: [monitor.width, monitor.height],
             max_width: monitor.width - (buffer.width - frame.width), max_height: monitor.height - (buffer.height - frame.height),
             parent_id: parent?.get_stable_sequence() ?? null, minimized: w.minimized,
             scale: w.get_compositor_private()?.get_resource_scale() ?? 1};
@@ -156,6 +158,20 @@ export default class PaneFerry extends Extension {
         const kind = windowKind(w, Meta.WindowType);
         if (!['tooltip', 'passive', 'menu', 'popup'].includes(kind) &&
             !preservesPopupFocus(w, global.display.focus_window, scope, Meta.WindowType)) Main.activateWindow(w);
+    }
+    desktopPoint(w, r) {
+        const frame = w.get_frame_rect();
+        const scale = w.get_compositor_private()?.get_resource_scale() ?? 1;
+        if (w.minimized || ![r.x, r.y, r.width, r.height].every(Number.isInteger) ||
+            r.width !== Math.round(frame.width * scale) || r.height !== Math.round(frame.height * scale) ||
+            r.x < 0 || r.y < 0 || r.x >= r.width || r.y >= r.height) return {blocked: true};
+        const x = frame.x + Math.floor(r.x * frame.width / r.width);
+        const y = frame.y + Math.floor(r.y * frame.height / r.height);
+        // RecordWindow sees the selected window's own texture even when it is
+        // covered. Pointer input must still hit that exact window on the seat.
+        let actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        while (actor && !actor.meta_window) actor = actor.get_parent();
+        return actor?.meta_window === w ? {point: {x, y}} : {blocked: true};
     }
     setClipboardText(text) {
         if (typeof text !== 'string' || new TextEncoder().encode(text).length > 8192 || text.includes('\0')) throw new Error('invalid_text');
@@ -194,13 +210,17 @@ export default class PaneFerry extends Extension {
                     r.scene.width < 640 || r.scene.height < 480 || r.scene.width > 4096 || r.scene.height > 4096 ||
                     r.scene.width * r.scene.height > 8000000 || r.scene.width % (r.scale ?? 2) || r.scene.height % (r.scale ?? 2)))
                     throw new Error('invalid_dimensions');
-                const lease = {owner, root, output: null, scale: r.scale ?? 2, canvas: r.scene ?? null};
+                const scale = r.scale ?? 2;
+                const window = r.in_place === true && scale === 1 && !r.scene &&
+                    root.get_client_type() === Meta.WindowClientType.WAYLAND ? this.describe(root) : null;
+                const onDesktop = !!window && window.width <= window.max_width && window.height <= window.max_height;
+                const lease = {owner, root, output: null, scale, canvas: r.scene ?? null, onDesktop};
                 this.leases.set(token, lease);
                 lease.unmanaged = root.connect('unmanaged', () => this.release(token));
                 try { const ready = this.prepareOutput(lease); if (ready) await ready; }
                 catch (error) { this.release(token); throw error; }
                 if (this.leases.get(token) !== lease) throw new Error('window_unavailable');
-                result = {token, window: this.describe(root)};
+                result = {token, on_desktop: onDesktop, window: onDesktop ? window : this.describe(root)};
             } else if (r.op === 'acquire_desktop') {
                 if (this.leases.size >= 16) throw new Error('session_limit');
                 const token = GLib.uuid_string_random();
@@ -240,13 +260,13 @@ export default class PaneFerry extends Extension {
                     } else if (r.op === 'pointer_target') {
                         if (!w) throw new Error('window_unavailable');
                         const monitor = lease.scene ? lease.output.manager.get_monitor_for_connector(lease.output.connector) : w.get_monitor();
-                        if (this.localPointer.blocksRemote(monitor)) result = {blocked: true};
+                        if (lease.onDesktop ? this.localPointer.localActive() : this.localPointer.blocksRemote(monitor)) result = {blocked: true};
                         else if (lease.scene) {
                             if (r.focus) lease.scene.focus();
                             result = lease.scene.point(r.x, r.y, r.width, r.height);
                         } else {
                             if (r.focus) this.focusWindow(w, scope);
-                            result = this.describe(w);
+                            result = lease.onDesktop ? this.desktopPoint(w, r) : this.describe(w);
                         }
                     } else if (r.op === 'scope') result = global.display.sort_windows_by_stacking(scope).slice(0, 16).map((window, order) => this.describe(window, order));
                     else {
@@ -254,8 +274,26 @@ export default class PaneFerry extends Extension {
                         if (r.op === 'resize' || r.op === 'resize_x11') {
                             if (lease.scene) throw new Error('resolution_limited');
                             if (!Number.isInteger(r.width) || !Number.isInteger(r.height) || r.width < 1 || r.height < 1 || r.width > 4096 || r.height > 4096 || r.width * r.height > 8000000) throw new Error('invalid_dimensions');
-                            const limits = this.describe(w);
-                            if (w.get_client_type() === Meta.WindowClientType.WAYLAND && (r.width > limits.max_width || r.height > limits.max_height)) throw new Error('resolution_limited');
+                            if (w.get_client_type() === Meta.WindowClientType.WAYLAND) {
+                                let limits = this.describe(w);
+                                if (lease.onDesktop && (r.width > limits.max_width || r.height > limits.max_height)) {
+                                    const scale = limits.scale;
+                                    if (![1, 2].includes(scale) ||
+                                        (r.width + limits.buffer_width - limits.width) * scale > applicationOutputSize[0] ||
+                                        (r.height + limits.buffer_height - limits.height) * scale > applicationOutputSize[1])
+                                        throw new Error('resolution_limited');
+                                    // Keep the larger output for this lease to avoid
+                                    // moving the window back and forth during a drag.
+                                    lease.onDesktop = false;
+                                    lease.scale = scale;
+                                    try { await this.ensureOutput(lease); }
+                                    catch (error) { lease.onDesktop = true; throw error; }
+                                    if (this.leases.get(r.token) !== lease || !this.scope(lease.root).includes(w))
+                                        throw new Error('window_unavailable');
+                                    limits = this.describe(w);
+                                }
+                                if (r.width > limits.max_width || r.height > limits.max_height) throw new Error('resolution_limited');
+                            }
                             if (w.is_fullscreen()) w.unmake_fullscreen();
                             w.unmaximize();
                             // Unmaximizing can synchronously restore a different
@@ -314,6 +352,8 @@ export default class PaneFerry extends Extension {
                         } else if (r.op === 'focus') {
                             if (lease.scene) lease.scene.focus();
                             else this.focusWindow(w, scope);
+                            if (lease.onDesktop && !scope.includes(global.display.focus_window))
+                                throw new Error('window_unavailable');
                             result = {};
                         }
                         else if (r.op === 'close') { w.delete(global.get_current_time()); result = {}; }
