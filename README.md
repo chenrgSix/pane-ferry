@@ -26,9 +26,9 @@ Mac 接收画面使用 H.264。可在显示设置选择 30 或 60 帧/秒上限�
 
 启动器真实读取 Ubuntu 已安装的图形应用名称和图标；“运行中的桌面窗口”和“远程会话”分别显示。应用安装或卸载后重新读取即可更新。原来的 apps.json 作为可选自定义入口保留，详见 [应用与窗口发现](docs/application-discovery.md)。
 
-Linux Agent 在独立 Xvfb + Openbox 会话中运行服务端发现或配置的应用，也可接管原桌面已有窗口；画面经已配对 QUIC 传给 Swift/AppKit `NSWindow`，H.264 视频使用 VideoToolbox 解码。整桌面模式通过 GNOME/Mutter 按显示器采集，不创建应用副本。键鼠、大小和会话控制仍由自有控制协议处理，窗口副标题显示实际收到的像素尺寸和编码模式。
+Linux Agent 可接管原桌面窗口或在独立 Xvfb + Openbox 会话中运行应用。画面经已配对 QUIC 传给 Swift/AppKit `NSWindow`，H.264 视频使用 VideoToolbox 解码。整桌面模式通过 GNOME/Mutter 按显示器采集，不创建应用副本。键鼠、大小和会话控制仍由自有控制协议处理，窗口副标题显示实际收到的像素尺寸和编码模式。
 
-默认在独立虚拟桌面启动应用。也可通过服务端白名单显式接入当前桌面中指定进程的 X11/XWayland 窗口，保留原进程与登录状态。原生连接默认监听 UDP 42424，面向局域网；不自动配置公网映射。
+新版 Ubuntu GNOME 优先接入已有原窗口，或在原桌面启动应用后连接。需要单独操作时，可从支持的应用入口选择“独立运行”。也可通过服务端白名单显式接入当前桌面中指定进程的 X11/XWayland 窗口，保留原进程与登录状态。原生连接默认监听 UDP 42424，面向局域网，不自动配置公网映射。
 
 **Windows 两端（v0.1.4 开发者预览）：** 提供 Windows 安装包，支持应用窗口、源端弹窗与菜单合成、按显示器整桌面接管，以及默认关闭的设备系统声音。Mac → Windows 的窗口、整桌面及音频已获实机反馈；其他跨平台组合仍需验证。见 [Windows 发布指南](docs/windows-publishing.md)、[Windows 控制端](docs/windows-receiving.md)和[系统声音](docs/system-audio.md)。
 
