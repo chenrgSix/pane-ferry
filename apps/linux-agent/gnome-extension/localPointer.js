@@ -4,6 +4,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const buttons = Clutter.ModifierType.BUTTON1_MASK | Clutter.ModifierType.BUTTON2_MASK |
     Clutter.ModifierType.BUTTON3_MASK | Clutter.ModifierType.BUTTON4_MASK | Clutter.ModifierType.BUTTON5_MASK;
+const localPriorityMs = 300;
 
 function contains(area, {x, y}) {
     return x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
@@ -33,12 +34,16 @@ export class LocalPointer {
         this.backend = global.backend;
         this.manager = this.backend.get_monitor_manager();
         this.cursor = this.backend.get_cursor_tracker();
+        this.idleMonitor = this.backend.get_core_idle_monitor();
         this.seat = Clutter.get_default_backend().get_default_seat();
         this.outputs = new Set();
+        this.privateMonitors = new Set();
         this.layoutSignal = 0;
         this.positionSignal = 0;
         this.returnSource = 0;
         this.lastPointerLocal = null;
+        this.lastDeviceLocalPointer = false;
+        this.lastLocalInput = -Infinity;
         this.returnToSaved = false;
         this.lastDesktopPosition = null;
         this.lastWarpFrom = null;
@@ -71,7 +76,9 @@ export class LocalPointer {
         // Mutter's internal pointer (including our warp) is absent from the
         // seat's device list. EIS devices are registered on the seat.
         if (device && !node && !this.seat.list_devices().includes(device)) return;
-        if (node && drivesPointer(device)) {
+        this.lastDeviceLocalPointer = !!node && drivesPointer(device);
+        if (this.lastDeviceLocalPointer) {
+            this.lastLocalInput = GLib.get_monotonic_time();
             const reclaim = !this.lastPointerLocal;
             this.lastPointerLocal = true;
             if (this.layoutSignal) {
@@ -80,7 +87,9 @@ export class LocalPointer {
             }
         } else {
             if (!node) this.lastPointerLocal = false;
-            this.stopWatchingPosition();
+            // A release from EIS changes the input source without moving the
+            // pointer. Let an explicit local reclaim finish after that release.
+            this.stopWatchingPosition(this.returnToSaved);
         }
     }
 
@@ -103,7 +112,8 @@ export class LocalPointer {
         const geometry = index => global.display.get_monitor_geometry(index);
         this.desktopAreas = [...desktop].map(geometry);
         // A mirrored logical output can still be visible on the user's screen.
-        this.privateAreas = [...privateOutputs].filter(index => !desktop.has(index)).map(geometry);
+        this.privateMonitors = new Set([...privateOutputs].filter(index => !desktop.has(index)));
+        this.privateAreas = [...this.privateMonitors].map(geometry);
         const primary = global.display.get_primary_monitor();
         this.fallback = desktop.has(primary) ? geometry(primary) : this.desktopAreas[0];
         const [point] = this.cursor.get_pointer();
@@ -113,6 +123,9 @@ export class LocalPointer {
     positionChanged(reclaim = false) {
         const [point] = this.cursor.get_pointer();
         if (this.desktopAreas.some(area => contains(area, point))) {
+            const previous = this.lastDesktopPosition;
+            if (this.lastPointerLocal && previous && (point.x !== previous.x || point.y !== previous.y))
+                this.lastLocalInput = GLib.get_monotonic_time();
             this.lastDesktopPosition = point;
             this.lastWarpFrom = null;
             this.cancelReturn();
@@ -152,6 +165,7 @@ export class LocalPointer {
             if (!this.returnToSaved) target = closestDesktopPoint(this.desktopAreas, point);
             else if (saved && this.desktopAreas.some(area => contains(area, saved))) target = saved;
             else target = {x: this.fallback.x + this.fallback.width / 2, y: this.fallback.y + this.fallback.height / 2};
+            this.lastLocalInput = GLib.get_monotonic_time();
             this.lastWarpFrom = point;
             this.seat.warp_pointer(Math.floor(target.x), Math.floor(target.y));
         }
@@ -164,23 +178,38 @@ export class LocalPointer {
             this.privateAreas.some(area => contains(area, point));
     }
 
+    blocksRemote(monitor) {
+        if (!this.privateMonitors.has(monitor)) return false;
+        if (GLib.get_monotonic_time() - this.lastLocalInput < localPriorityMs * 1000) return true;
+        // Consecutive events from one device do not emit last-device-changed.
+        // The idle monitor also covers a stationary wheel or touchpad scroll.
+        if (this.lastDeviceLocalPointer) {
+            const idle = this.idleMonitor.get_idletime();
+            if (idle >= 0 && idle < localPriorityMs) return true;
+        }
+        if (!this.lastPointerLocal) return false;
+        const [point, modifiers] = this.cursor.get_pointer();
+        return !!(modifiers & buttons) && this.desktopAreas.some(area => contains(area, point));
+    }
+
     cancelReturn() {
         if (this.returnSource) GLib.source_remove(this.returnSource);
         this.returnSource = 0;
         this.returnToSaved = false;
     }
 
-    stopWatchingPosition() {
+    stopWatchingPosition(keepReturn = false) {
         if (this.positionSignal) this.cursor.disconnect(this.positionSignal);
         this.positionSignal = 0;
         this.lastWarpFrom = null;
-        this.cancelReturn();
+        if (!keepReturn) this.cancelReturn();
     }
 
     stopWatchingLayout() {
         this.stopWatchingPosition();
         if (this.layoutSignal) this.manager.disconnect(this.layoutSignal);
         this.layoutSignal = 0;
+        this.privateMonitors.clear();
         this.lastDesktopPosition = null;
     }
 

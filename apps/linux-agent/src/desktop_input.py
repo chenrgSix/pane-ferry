@@ -19,6 +19,7 @@ APP_ID = 'io.lanremoteapp.Agent'
 PORTAL = 'org.freedesktop.portal.Desktop'
 PATH = '/org/freedesktop/portal/desktop'
 REMOTE = 'org.freedesktop.portal.RemoteDesktop'
+BUTTON_CODES = {1: 0x110, 2: 0x112, 3: 0x111}
 
 
 def atomic_write(path, data):
@@ -238,12 +239,21 @@ class Eis:
             if owner in owners:
                 self.press(owner, device, code, False, key)
 
+    def held_button_devices(self, owner, code):
+        return [device for (device, held, key), owners in self.held.items()
+                if not key and held == code and owner in owners]
+
     def send(self, request):
         self.dispatch()
         owner = request['owner']
-        if request['type'] == 'release':
+        kind = request['type']
+        if kind == 'release':
             self.release(owner)
-        elif request['type'] == 'key':
+        elif kind == 'button.release':
+            code = BUTTON_CODES[request['button']]
+            for device in self.held_button_devices(owner, code):
+                self.press(owner, device, code, False, False)
+        elif kind == 'key':
             code = request['code'] - 8
             if request['pressed']:
                 self.press(owner, self.device(self.KEYBOARD), code, True, True)
@@ -252,15 +262,23 @@ class Eis:
                     if key and code == held_code and owner in owners:
                         self.press(owner, device, code, False, True)
         else:
+            button, pressed = request['button'], request['pressed']
+            code = BUTTON_CODES.get(button)
+            held = self.held_button_devices(owner, code) if code and not pressed else []
+            # A press blocked by local mouse activity has no matching state.
+            # Its eventual release must not move the pointer on its own.
+            if code and not pressed and not held:
+                return
             point = (request['x'], request['y'])
             device = self.device(self.ABSOLUTE, point)
-            button, pressed = request['button'], request['pressed']
             # Validate the button device before moving, so failed clicks are atomic.
-            button_device = self.device(self.SCROLL if button >= 4 else self.BUTTON) if button else None
+            button_device = (self.device(self.SCROLL if button >= 4 else self.BUTTON)
+                             if button and not held else None)
             self.lib.ei_device_pointer_motion_absolute(device, *point)
             self.lib.ei_device_frame(device, self.lib.ei_now(self.context))
-            if 1 <= button <= 3:
-                self.press(owner, button_device, {1: 0x110, 2: 0x112, 3: 0x111}[button], pressed, False)
+            if code:
+                for target in held or [button_device]:
+                    self.press(owner, target, code, pressed, False)
             elif button >= 4 and not pressed:
                 dx, dy = {4: (0, -120), 5: (0, 120), 6: (-120, 0), 7: (120, 0)}[button]
                 self.lib.ei_device_scroll_discrete(button_device, dx, dy)
@@ -449,7 +467,7 @@ class Portal:
         kind = request['type']
         if kind == 'ensure':
             self.ensure()
-        elif kind == 'release':
+        elif kind in ('release', 'button.release'):
             if self.eis:
                 self.eis.send(request)
         elif ((kind == 'key' or (kind == 'pointer' and request['button']))
@@ -507,11 +525,13 @@ def main():
                 try:
                     request = json.loads(line)
                     kind = request['type']
-                    if kind not in ('ensure', 'status', 'release', 'pointer', 'key', 'sync'):
+                    if kind not in ('ensure', 'status', 'release', 'button.release', 'pointer', 'key', 'sync'):
                         raise ValueError('invalid command')
-                    if kind in ('release', 'pointer', 'key'):
+                    if kind in ('release', 'button.release', 'pointer', 'key'):
                         if type(request['owner']) is not int or not 0 < request['owner'] < 2**64:
                             raise ValueError('invalid owner')
+                    if kind == 'button.release' and (type(request['button']) is not int or request['button'] not in BUTTON_CODES):
+                        raise ValueError('invalid button')
                     if kind in ('pointer', 'key'):
                         if type(request['pressed']) is not bool:
                             raise ValueError('invalid key state')

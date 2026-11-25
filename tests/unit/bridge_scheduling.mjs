@@ -11,6 +11,7 @@ function fixture(native = false) {
     const root = {get_client_type: () => native ? 1 : 2, get_pid: () => 123,
         get_id: () => 7, get_stable_sequence: () => 7, get_window_type: () => types.NORMAL,
         connect: () => 1, disconnect: () => {},
+        get_monitor: () => 1,
         get_transient_for: () => null, is_override_redirect: () => false,
         get_frame_rect: () => ({x: 0, y: 0, width: 800, height: 600}),
         get_client_content_rect: () => ({x: 0, y: 0, width: 800, height: 600}),
@@ -124,3 +125,33 @@ for (const nativeFirst of [false, true]) {
     assert.ok(!f.bridge.scope(f.root).includes(cycle));
 }
 console.log('PASS: mixed X11/Wayland leases follow capture capability in both acquisition orders; native subtrees, duplicate protection and input boundaries retained');
+
+for (const scene of [false, true]) {
+    const f = fixture(true);
+    let guarded = true;
+    let located = 0;
+    f.bridge.localPointer = {blocksRemote(monitor) { assert.equal(monitor, 1); return guarded; }};
+    if (scene) {
+        f.lease.output = {connector: 'Meta-0', manager: {get_monitor_for_connector: () => 1}};
+        f.lease.scene = {focus: () => f.activations.push(f.root), point: () => { located++; return {x: 20, y: 30}; }};
+    }
+    const pointer = {x: 20, y: 30, width: 800, height: 600, focus: true};
+    let c = f.call('pointer_target', pointer);
+    assert.deepEqual(c.replies, [{result: {blocked: true}}]);
+    await c.promise;
+    assert.equal(f.activations.length, 0);
+    assert.equal(located, 0);
+    c = f.call('pointer_target', pointer, ':foreign');
+    assert.equal(c.replies[0].error, 'window_unavailable');
+    await c.promise;
+    c = f.call('pointer_target', {...pointer, window_id: 1234});
+    assert.equal(c.replies[0].error, 'window_unavailable');
+    await c.promise;
+    guarded = false;
+    c = f.call('pointer_target', pointer);
+    assert.deepEqual(c.replies, [{result: scene ? {x: 20, y: 30} : {window_id: 7}}]);
+    await c.promise;
+    assert.equal(f.activations.length, 1);
+    assert.equal(located, Number(scene));
+}
+console.log('PASS: pointer priority and scoped geometry share a synchronous call; blocked clicks leave focus alone');

@@ -34,6 +34,7 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     const connectors = new Map([['DP-1', 0], ['DP-2', 1], ['Meta-0', 2]]);
     const serials = new Map();
     let position = {x: -32.25, y: 50}, modifiers = 0, reads = 0, nextSource = 0;
+    let time = 1000, lastEvent = 0;
     const cursor = {...signals(), get_pointer() { reads++; return [position, modifiers]; }};
     const monitor = name => ({
         get_connector: () => name,
@@ -45,7 +46,8 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
         get_monitors: () => [...connectors.keys()].map(monitor),
         get_monitor_for_connector: name => connectors.get(name) ?? -1,
     };
-    const backend = {...signals(), get_monitor_manager: () => manager, get_cursor_tracker: () => cursor};
+    const backend = {...signals(), get_monitor_manager: () => manager, get_cursor_tracker: () => cursor,
+        get_core_idle_monitor: () => ({get_idletime: () => time - lastEvent})};
     const warps = [], sources = new Map(), sessionMode = {isLocked: false};
     const devices = new Set(existingRemote ? [remote] : []);
     const seat = {
@@ -61,6 +63,7 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     };
     const GLib = {
         PRIORITY_LOW: 300, SOURCE_REMOVE: false, SOURCE_CONTINUE: true,
+        get_monotonic_time: () => time * 1000,
         idle_add(priority, handler) {
             assert.equal(priority, 300, 'return must run after Mutter updates the input device');
             sources.set(++nextSource, {handler, timer: false});
@@ -89,6 +92,8 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     return {
         pointer, warps, cursor, sessionMode, connectors, serials,
         watch: connector => pointer.watchOutput(monitor(connector)),
+        advance: ms => { time += ms; },
+        resetIdle: () => { lastEvent = time; },
         reads: () => reads,
         pending: () => sources.size,
         subscriptions: () => backend.count() + manager.count() + cursor.count(),
@@ -224,6 +229,22 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     const f = fixture();
     f.deviceChanged(remote);
     f.watch('Meta-0');
+    f.move(245, 85, heldButton);
+    f.deviceChanged(mouse);
+    f.flush();
+    f.releaseButton();
+    f.deviceChanged(remote);
+    f.tick();
+    assert.deepEqual(f.warps, [[-33, 50]], 'a remote button release completes an explicit local reclaim');
+    f.advance(300);
+    f.move(250, 85);
+    f.flush();
+    assert.equal(f.warps.length, 1, 'the same remote device can resume motion after release');
+}
+{
+    const f = fixture();
+    f.deviceChanged(remote);
+    f.watch('Meta-0');
     f.connectors.delete('DP-1');
     f.layoutChanged();
     f.move(250, 80);
@@ -285,4 +306,44 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
     assert.equal(f.warps.length, 1, 'a foreign output reusing the connector stays accessible');
     unwatchSecond();
 }
-console.log('PASS: initial and reconnected pointer handoff, edge clamp, remote motion, button release and teardown');
+{
+    const f = fixture({existingRemote: true});
+    const unwatch = f.watch('Meta-0');
+    assert.equal(f.pointer.blocksRemote(2), false, 'opening a session does not delay remote-only input');
+    f.deviceChanged(remote);
+    f.resetIdle();
+    assert.equal(f.pointer.blocksRemote(2), false, 'remote input does not reserve the cursor');
+    f.move(275, 80);
+    f.deviceChanged(mouse);
+    assert.equal(f.pointer.blocksRemote(2), true, 'local movement reserves the cursor before it is back on the desktop');
+    f.flush();
+    assert.deepEqual(f.warps, [[-33, 50]]);
+    for (let i = 0; i < 10; i++) {
+        f.advance(100);
+        f.move(50 + i, 65);
+        assert.equal(f.pointer.blocksRemote(2), true, 'continued input on the same local device keeps priority');
+        assert.equal(f.pointer.blocksRemote(1), false, 'physical desktops remain available');
+    }
+    f.advance(300);
+    assert.equal(f.pointer.blocksRemote(2), false, 'the next remote request can run immediately after local input pauses');
+    f.resetIdle();
+    assert.equal(f.pointer.blocksRemote(2), true, 'stationary activity on the local pointer device also reserves the cursor');
+    f.move(59, 65, heldButton);
+    f.advance(1000);
+    assert.equal(f.pointer.blocksRemote(2), true, 'a stationary local drag retains priority');
+    f.releaseButton();
+    assert.equal(f.pointer.blocksRemote(2), false);
+    f.deviceChanged(keyboard);
+    f.resetIdle();
+    assert.equal(f.pointer.blocksRemote(2), false, 'keyboard-only activity does not block the pointer');
+    f.deviceChanged(touchpad);
+    f.connectors.set('DP-3', 2);
+    f.layoutChanged();
+    assert.equal(f.pointer.blocksRemote(2), false, 'a mirrored output is visible on the desktop');
+    f.connectors.delete('DP-3');
+    f.layoutChanged();
+    assert.equal(f.pointer.blocksRemote(2), true);
+    unwatch();
+    assert.equal(f.pointer.blocksRemote(2), false, 'releasing the lease clears its output reservation');
+}
+console.log('PASS: pointer handoff, edge clamp, local priority, remote motion, button release and teardown');

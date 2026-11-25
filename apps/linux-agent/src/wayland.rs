@@ -935,34 +935,60 @@ impl WindowBackend for Backend {
             bail!("invalid pointer coordinates")
         }
         self.ready()?;
-        if pressed && button > 0 {
-            self.focus(id)?;
-        }
-        if self.scene.is_some() {
-            let result = self
-                .rpc
+        let guarded = self.target.info.bridge_version >= 9;
+        let scene = self.scene.is_some();
+        let focus = pressed && button > 0 && !info.is_popup();
+        let position = if guarded {
+            // Reuse the geometry round trip for priority and focus so a
+            // blocked click cannot focus the remote window.
+            self.rpc
                 .borrow_mut()
-                .call(json!({"op":"scene_point", "x":x,"y":y,
-                "width":window.width,"height":window.height}));
-            let point = match result {
-                Ok(point) => point,
-                Err(_) if button > 0 && !pressed => {
-                    self.input.release_all();
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
-            };
-            let x = i32::try_from(point["x"].as_i64().context("wayland_bridge_failed")?)?;
-            let y = i32::try_from(point["y"].as_i64().context("wayland_bridge_failed")?)?;
+                .call(json!({"op":"pointer_target", "window_id":id,
+                "x":x,"y":y,"width":window.width,"height":window.height,"focus":focus}))
+        } else {
+            if focus {
+                self.focus(id)?;
+            }
+            if scene {
+                self.rpc
+                    .borrow_mut()
+                    .call(json!({"op":"scene_point", "x":x,"y":y,
+                    "width":window.width,"height":window.height}))
+            } else {
+                self.call("scope", id)
+            }
+        };
+        let position = match position {
+            Ok(position) => position,
+            Err(_) if (scene || guarded) && button > 0 && !pressed => {
+                self.input.release_all();
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if guarded && position["blocked"] == true {
+            // Release an existing drag at its current position. The broker
+            // ignores the release of a press that was never delivered.
+            if (1..=3).contains(&button) && !pressed {
+                self.input.release_button(button);
+            }
+            return Ok(());
+        }
+        if scene {
+            let x = i32::try_from(position["x"].as_i64().context("wayland_bridge_failed")?)?;
+            let y = i32::try_from(position["y"].as_i64().context("wayland_bridge_failed")?)?;
             return self.input.pointer(x, y, button, pressed);
         }
-        // The compositor can move the window between frames; re-read position
-        // immediately before converting an input into desktop coordinates.
-        let scope: Vec<Info> = serde_json::from_value(self.call("scope", id)?)?;
-        let actual = scope
-            .iter()
-            .find(|w| w.id == info.id)
-            .context("unknown window")?;
+        // Use geometry from the compositor immediately before injecting input.
+        let actual: Info = if guarded {
+            serde_json::from_value(position)?
+        } else {
+            serde_json::from_value::<Vec<Info>>(position)?
+                .into_iter()
+                .find(|w| w.id == info.id)
+                .context("unknown window")?
+        };
+        anyhow::ensure!(actual.id == info.id, "unknown window");
         actual.validate()?;
         let pixels = |n: u32| (f64::from(n) * actual.scale).round() as u32;
         if pixels(actual.width) != window.width || pixels(actual.height) != window.height {

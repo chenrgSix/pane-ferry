@@ -958,6 +958,7 @@ mod tests {
                 self.0.send("pointer")?;
                 Ok(())
             }
+            fn release_button(&self, _: u8) {}
             fn key(&self, _: u8, pressed: bool) -> Result<()> {
                 self.0.send(if pressed { "press" } else { "release" })?;
                 Ok(())

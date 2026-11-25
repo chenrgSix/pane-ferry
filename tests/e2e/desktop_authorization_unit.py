@@ -108,6 +108,34 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(eis.lib.events[-1], ('key', 10, 30, False))
         self.assertEqual(eis.releases, set())
 
+    def test_button_release_under_local_priority_does_not_warp_or_release_keys(self):
+        class Native:
+            def __init__(self): self.events = []
+            def ei_device_keyboard_key(self, *args): self.events.append(('key', *args))
+            def ei_device_button_button(self, *args): self.events.append(('button', *args))
+            def ei_device_pointer_motion_absolute(self, *args): self.events.append(('move', *args))
+            def ei_device_frame(self, *args): pass
+            def ei_now(self, context): return 1
+        eis = module.Eis.__new__(module.Eis)
+        eis.lib, eis.held, eis.context = Native(), {}, 1
+        eis.active, eis.releases = {10, 11}, set()
+        eis.dispatch = lambda: None
+        eis.device = lambda capability, point=None: 11
+        eis.press(1, 10, 30, True, True)
+        eis.press(1, 11, 272, True, False)
+        eis.press(2, 11, 272, True, False)
+        eis.send({'type': 'button.release', 'owner': 1, 'button': 1})
+        self.assertEqual(eis.held[(11, 272, False)], {2})
+        eis.send({'type': 'button.release', 'owner': 2, 'button': 1})
+        eis.send({'type': 'pointer', 'owner': 1, 'button': 1, 'pressed': False, 'x': 800, 'y': 100})
+        self.assertEqual(eis.lib.events, [('key', 10, 30, True), ('button', 11, 272, True),
+                                         ('button', 11, 272, False)])
+        self.assertEqual(eis.held, {(10, 30, True): {1}})
+        eis.send({'type': 'pointer', 'owner': 1, 'button': 1, 'pressed': True, 'x': 800, 'y': 100})
+        eis.send({'type': 'pointer', 'owner': 1, 'button': 1, 'pressed': False, 'x': 805, 'y': 105})
+        self.assertEqual(eis.lib.events[-4:], [('move', 11, 800, 100), ('button', 11, 272, True),
+                                              ('move', 11, 805, 105), ('button', 11, 272, False)])
+
 
 if __name__ == '__main__':
     unittest.main()

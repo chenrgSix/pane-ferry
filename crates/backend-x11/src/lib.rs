@@ -41,6 +41,7 @@ pub trait DesktopInput: Send + Sync {
     fn prepare(&self);
     fn status(&self) -> &'static str;
     fn pointer(&self, x: i32, y: i32, button: u8, pressed: bool) -> Result<()>;
+    fn release_button(&self, button: u8);
     fn key(&self, code: u8, pressed: bool) -> Result<()>;
     fn sync(&self) -> Result<()>;
     fn release_all(&self);

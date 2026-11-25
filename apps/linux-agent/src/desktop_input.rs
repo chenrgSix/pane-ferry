@@ -161,6 +161,12 @@ impl DesktopInput for Lease {
         self.call(json!({"type":"pointer","owner":self.owner,"x":x,"y":y,"button":button,"pressed":pressed}), pressed || button == 0)?;
         Ok(())
     }
+    fn release_button(&self, button: u8) {
+        let _ = self.call(
+            json!({"type":"button.release","owner":self.owner,"button":button}),
+            false,
+        );
+    }
     fn key(&self, code: u8, pressed: bool) -> Result<()> {
         self.call(
             json!({"type":"key","owner":self.owner,"code":code,"pressed":pressed}),
