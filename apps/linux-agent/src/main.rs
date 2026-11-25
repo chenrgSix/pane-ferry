@@ -3,7 +3,7 @@ compile_error!("Linux agent requires Unix");
 use anyhow::{bail, Context, Result};
 use paneferry_backend_x11::Backend;
 use paneferry_core::{load_catalog, App, SessionBus};
-use paneferry_protocol::{identifier, read_line_limit, Request, VideoActivity, Window};
+use paneferry_protocol::{identifier, read_line_limit, LaunchMode, Request, VideoActivity, Window};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -244,6 +244,7 @@ impl Session {
             json!({"session_id":self.id,"app_id":self.app_id,"backend":"native","display":self.display,
             "controlled":self.controller,"window_count":window_count,"unavailable_reason":unavailable_reason,
             "mode":if self.desktop_monitor.is_some() {"desktop"} else if self.scene.is_some() {"scene"} else {"app"},
+            "launch_mode":if self.desktop_monitor.is_some() { None } else if self.existing.is_some() { Some(LaunchMode::Desktop) } else { Some(LaunchMode::Isolated) },
             "monitor_id":self.desktop_monitor}),
         ))
     }
@@ -334,9 +335,10 @@ impl Drop for Session {
 #[derive(Clone)]
 struct LaunchRequest {
     scene: Option<paneferry_protocol::SceneSize>,
-    session_id: String,
+    session_id: Option<String>,
     app_id: String,
     scale_factor: u8,
+    mode: LaunchMode,
 }
 #[derive(Clone)]
 struct State {
@@ -362,15 +364,17 @@ impl State {
         app: &str,
         scale: u8,
         scene: Option<paneferry_protocol::SceneSize>,
-        session: &str,
+        mode: LaunchMode,
+        session: Option<&str>,
     ) {
         self.requests.insert(
             request.into(),
             LaunchRequest {
                 scene,
-                session_id: session.into(),
+                session_id: session.map(str::to_owned),
                 app_id: app.into(),
                 scale_factor: scale,
+                mode,
             },
         );
     }
@@ -686,12 +690,46 @@ fn start_desktop(st: &mut State, monitor_id: &str, req: &str) -> Result<Arc<Mute
     st.sessions.insert(id, session.clone());
     Ok(session)
 }
+fn running_application(st: &mut State, app_id: &str) -> Result<(Option<String>, Option<String>)> {
+    let sources = discovery::desktops(&st.desktop, &st.apps);
+    let excluded = st
+        .sessions
+        .values()
+        .filter_map(|session| {
+            let s = session.lock().unwrap();
+            (s.existing.is_none() && s.desktop_monitor.is_none()).then_some(s.display)
+        })
+        .collect::<Vec<_>>();
+    st.running = discovery::running(&sources, &st.desktop_apps, &excluded)?.0;
+    let native_inventory = wayland::inventory(&st.desktop_apps);
+    let native_error = native_inventory.as_ref().err().map(ToString::to_string);
+    st.wayland_running = native_inventory
+        .unwrap_or_default()
+        .into_iter()
+        .map(|target| (target.id(), target))
+        .collect();
+    let candidate = launch_policy::unique(
+        st.running
+            .values()
+            .filter(|target| target.app_id.as_deref() == Some(app_id))
+            .map(|target| target.id.clone())
+            .chain(
+                st.wayland_running
+                    .values()
+                    .filter(|t| t.catalog_id.as_deref() == Some(app_id))
+                    .map(|t| t.id()),
+            ),
+    )?;
+    Ok((candidate, native_error))
+}
+
 fn launch(
     st: &mut State,
     app_id: &str,
     req: &str,
     scale_factor: u8,
     scene: Option<paneferry_protocol::SceneSize>,
+    mode: LaunchMode,
 ) -> Result<Arc<Mutex<Session>>> {
     paneferry_protocol::validate_scale(scale_factor)?;
     if let Some(scene) = scene {
@@ -707,24 +745,23 @@ fn launch(
         if request.app_id != app_id
             || request.scale_factor != scale_factor
             || request.scene != scene
+            || request.mode != mode
         {
             bail!("request id conflict")
         }
-        let s = st
-            .sessions
-            .get(&request.session_id)
-            .context("session expired")?
-            .clone();
-        {
-            let mut s = s.lock().unwrap();
-            if s.has_exited()? {
-                bail!("session exited; use a new request id to start again")
+        if let Some(id) = &request.session_id {
+            let s = st.sessions.get(id).context("session expired")?.clone();
+            {
+                let mut s = s.lock().unwrap();
+                if s.has_exited()? {
+                    bail!("session exited; use a new request id to start again")
+                }
             }
+            return Ok(s);
         }
-        return Ok(s);
     }
     retire_exited_sessions(st)?;
-    if st.requests.len() >= 4096 {
+    if st.requests.len() >= 4096 && !st.requests.contains_key(req) {
         bail!("request history limit reached; restart after saving work")
     }
     // App tiles continue existing work, including detached independent sessions.
@@ -734,7 +771,13 @@ fn launch(
             .values()
             .filter(|session| {
                 let session = session.lock().unwrap();
-                session.desktop_monitor.is_none() && session.app_id == app_id
+                session.desktop_monitor.is_none()
+                    && session.app_id == app_id
+                    && match mode {
+                        LaunchMode::Auto => true,
+                        LaunchMode::Desktop => session.existing.is_some(),
+                        LaunchMode::Isolated => session.existing.is_none(),
+                    }
             })
             .cloned(),
     )? {
@@ -743,7 +786,7 @@ fn launch(
             bail!("session already controlled")
         }
         if s.scene == scene && (scene.is_none() || s.scale_factor == scale_factor) {
-            st.remember_launch(req, app_id, scale_factor, scene, &s.id);
+            st.remember_launch(req, app_id, scale_factor, scene, mode, Some(&s.id));
             drop(s);
             return Ok(session);
         }
@@ -780,43 +823,30 @@ fn launch(
         .desktop_apps
         .iter()
         .find(|a| a.id == app_id)
-        .map(|app| app.resolve())
+        .map(|app| app.resolve(mode))
         .transpose()?;
-    let target_id = if discovered.is_some() {
-        let sources = discovery::desktops(&st.desktop, &st.apps);
-        let excluded = st
-            .sessions
-            .values()
-            .filter_map(|session| {
-                let s = session.lock().unwrap();
-                (s.existing.is_none() && s.desktop_monitor.is_none()).then_some(s.display)
-            })
-            .collect::<Vec<_>>();
-        st.running = discovery::running(&sources, &st.desktop_apps, &excluded)?.0;
-        let native_inventory = wayland::inventory(&st.desktop_apps);
-        let native_error = native_inventory.as_ref().err().map(ToString::to_string);
-        st.wayland_running = native_inventory
-            .unwrap_or_default()
-            .into_iter()
-            .map(|target| (target.id(), target))
-            .collect();
-        let candidate = launch_policy::unique(
-            st.running
-                .values()
-                .filter(|target| target.app_id.as_deref() == Some(app_id))
-                .map(|target| target.id.clone())
-                .chain(
-                    st.wayland_running
-                        .values()
-                        .filter(|t| t.catalog_id.as_deref() == Some(app_id))
-                        .map(|t| t.id()),
-                ),
-        )?;
-        if candidate.is_none()
-            && discovered
-                .as_ref()
-                .is_some_and(wayland::native_process_running)
-        {
+    let target_id = if mode == LaunchMode::Isolated {
+        None
+    } else if let Some(app) = &discovered {
+        let (mut candidate, native_error) = running_application(st, app_id)?;
+        if mode == LaunchMode::Desktop && candidate.is_none() {
+            if st.sessions.len() >= 16 {
+                bail!("active session limit reached")
+            }
+            if !st.requests.contains_key(req) {
+                wayland::activate_application(&app.desktop_id)?;
+                st.remember_launch(req, app_id, scale_factor, scene, mode, None);
+            }
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while candidate.is_none() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(150));
+                candidate = running_application(st, app_id)?.0;
+            }
+            if candidate.is_none() {
+                bail!("application window pending")
+            }
+        }
+        if candidate.is_none() && wayland::native_process_running(app) {
             bail!(
                 "{}",
                 native_error
@@ -878,7 +908,7 @@ fn launch(
                     bail!("session already controlled")
                 }
                 if s.scene == scene && (scene.is_none() || s.scale_factor == scale_factor) {
-                    st.remember_launch(req, app_id, scale_factor, scene, &s.id);
+                    st.remember_launch(req, app_id, scale_factor, scene, mode, Some(&s.id));
                     return Ok(session.clone());
                 }
                 let old_id = s.id.clone();
@@ -923,7 +953,7 @@ fn launch(
             wayland: true,
             desktop_monitor: None,
         }));
-        st.remember_launch(req, app_id, scale_factor, scene, &id);
+        st.remember_launch(req, app_id, scale_factor, scene, mode, Some(&id));
         st.sessions.insert(id, session.clone());
         return Ok(session);
     }
@@ -947,6 +977,9 @@ fn launch(
             .context("app not approved")?
     };
     if let Some(existing) = &app.existing {
+        if mode == LaunchMode::Isolated {
+            bail!("launch mode unavailable")
+        }
         let identity = process_identity(existing.process_id)
             .context("approved existing process unavailable")?;
         if root_window.is_none() && identity.executable != fs::canonicalize(&app.executable)? {
@@ -982,7 +1015,7 @@ fn launch(
                 if s.scene != scene {
                     bail!("session_mode_conflict")
                 }
-                st.remember_launch(req, app_id, scale_factor, scene, &s.id);
+                st.remember_launch(req, app_id, scale_factor, scene, mode, Some(&s.id));
                 return Ok(session.clone());
             }
         }
@@ -1040,9 +1073,12 @@ fn launch(
             wayland: false,
             desktop_monitor: None,
         }));
-        st.remember_launch(req, app_id, scale_factor, scene, &id);
+        st.remember_launch(req, app_id, scale_factor, scene, mode, Some(&id));
         st.sessions.insert(id, session.clone());
         return Ok(session);
+    }
+    if mode == LaunchMode::Desktop {
+        bail!("launch mode unavailable")
     }
     if st.sessions.len() >= 16 {
         bail!("active session limit reached")
@@ -1237,7 +1273,7 @@ fn launch(
             .context("application start failed")?,
     );
     let session = Arc::new(Mutex::new(s));
-    st.remember_launch(req, app_id, scale_factor, scene, &id);
+    st.remember_launch(req, app_id, scale_factor, scene, mode, Some(&id));
     st.sessions.insert(id, session.clone());
     Ok(session)
 }
@@ -1387,6 +1423,7 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
     let mut capabilities = vec![
         "application.scene",
         "catalog",
+        "app.launch_mode",
         "display.scale",
         "input.pointer",
         "input.key",
@@ -1693,8 +1730,9 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
                         let mut apps: Vec<_> =
                             st.desktop_apps.iter().map(|app| app.public()).collect();
                         apps.extend(st.apps.iter().map(|a| {
+                            let launch_modes = if a.existing.is_none() { vec![LaunchMode::Isolated] } else { vec![] };
                             json!({"id":a.id,"name":a.name,"description":a.description,
-                            "source":"custom","unavailable_reason":existing_unavailable_reason(a)})
+                            "source":"custom","unavailable_reason":existing_unavailable_reason(a),"launch_modes":launch_modes})
                         }));
                         send(
                             &mut out,
@@ -1848,6 +1886,7 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
                         attach,
                         scale_factor,
                         scene,
+                        launch_mode,
                     } => {
                         if !state.lock().unwrap().sharing {
                             bail!("sharing disabled")
@@ -1856,7 +1895,7 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
                             bail!("detach before launching another session")
                         };
                         let session = catalog_operation(&state, |st| {
-                            launch(st, &app_id, &request_id, scale_factor, scene)
+                            launch(st, &app_id, &request_id, scale_factor, scene, launch_mode)
                         })?;
                         wait_for_window(&session)?;
                         // A launcher only prepares a session. It must not race the
@@ -2382,11 +2421,11 @@ mod tests {
             desktop_input: desktop_input::Manager::new(PathBuf::from("/unused")),
         };
         assert!(Arc::ptr_eq(
-            &launch(&mut st, "test-app", "request", 2, None).unwrap(),
+            &launch(&mut st, "test-app", "request", 2, None, LaunchMode::Auto).unwrap(),
             &session
         ));
         assert!(Arc::ptr_eq(
-            &launch(&mut st, "test-app", "request", 2, None).unwrap(),
+            &launch(&mut st, "test-app", "request", 2, None, LaunchMode::Auto).unwrap(),
             &session
         ));
         assert_eq!(
@@ -2394,24 +2433,71 @@ mod tests {
             1,
             "reuse must not change application scale"
         );
-        assert!(launch(&mut st, "other-app", "request", 2, None).is_err());
-        assert!(launch(&mut st, "test-app", "request", 1, None).is_err());
+        assert!(launch(&mut st, "other-app", "request", 2, None, LaunchMode::Auto).is_err());
+        assert!(launch(&mut st, "test-app", "request", 1, None, LaunchMode::Auto).is_err());
+        assert!(launch(
+            &mut st,
+            "test-app",
+            "request",
+            2,
+            None,
+            LaunchMode::Isolated
+        )
+        .is_err());
+        assert!(launch(
+            &mut st,
+            "test-app",
+            "desktop-attempt",
+            2,
+            None,
+            LaunchMode::Desktop
+        )
+        .is_err());
+        assert!(Arc::ptr_eq(
+            &launch(
+                &mut st,
+                "test-app",
+                "isolated-attempt",
+                2,
+                None,
+                LaunchMode::Isolated
+            )
+            .unwrap(),
+            &session
+        ));
         let canvas = Some(paneferry_protocol::SceneSize {
             width: 1600,
             height: 900,
         });
-        assert!(launch(&mut st, "test-app", "request", 2, canvas)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("request id conflict"));
-        assert!(launch(&mut st, "test-app", "scene-request", 2, canvas)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("session_mode_conflict"));
+        assert!(
+            launch(&mut st, "test-app", "request", 2, canvas, LaunchMode::Auto)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("request id conflict")
+        );
+        assert!(launch(
+            &mut st,
+            "test-app",
+            "scene-request",
+            2,
+            canvas,
+            LaunchMode::Auto
+        )
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("session_mode_conflict"));
         session.lock().unwrap().controller = true;
-        assert!(launch(&mut st, "test-app", "another-request", 2, None).is_err());
+        assert!(launch(
+            &mut st,
+            "test-app",
+            "another-request",
+            2,
+            None,
+            LaunchMode::Auto
+        )
+        .is_err());
         assert_eq!(st.sessions.len(), 1);
         // A cached desktop request must not announce a retired session as started.
         session.lock().unwrap().controller = false;

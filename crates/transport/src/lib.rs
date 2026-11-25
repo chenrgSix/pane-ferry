@@ -1,5 +1,6 @@
 //! Bounded RWP control exchanges over device-scoped local QUIC routes.
 use base64::{engine::general_purpose::STANDARD, Engine};
+pub use paneferry_protocol::LaunchMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
@@ -19,6 +20,8 @@ pub struct AppInfo {
     pub icon_png: Option<String>,
     #[serde(default = "custom_source")]
     pub source: String,
+    #[serde(default)]
+    pub launch_modes: Vec<LaunchMode>,
 }
 fn custom_source() -> String {
     "custom".into()
@@ -89,6 +92,8 @@ pub struct SessionInfo {
     #[serde(default)]
     pub mode: Option<String>,
     #[serde(default)]
+    pub launch_mode: Option<LaunchMode>,
+    #[serde(default)]
     pub monitor_id: Option<String>,
 }
 #[derive(Debug, Error)]
@@ -141,6 +146,8 @@ pub fn remote_error_message(code: &str) -> String {
         "request_id_conflict" => "启动参数已变化，请重新打开应用。".into(),
         "app_not_approved" => "应用或窗口入口已失效，请重新读取列表。".into(),
         "desktop_application_unavailable" => "应用已变更或卸载，请刷新应用列表。".into(),
+        "launch_mode_unavailable" => "此入口不支持所选启动方式。请刷新应用目录或连接已有窗口。".into(),
+        "desktop_launch_unavailable" => "请在 Ubuntu 登录桌面并启用窗渡 GNOME 扩展，或选择「独立运行」。".into(),
         "desktop_secrets_unavailable" => {
             "应用需要 Ubuntu 桌面密钥服务，请确认桌面已登录且已安装 xdg-dbus-proxy。".into()
         }
@@ -196,6 +203,8 @@ impl Error {
                     | "request_id_conflict"
                     | "app_not_approved"
                     | "desktop_application_unavailable"
+                    | "launch_mode_unavailable"
+                    | "desktop_launch_unavailable"
                     | "desktop_secrets_unavailable"
                     | "session_limit"
                     | "request_history_limit"
@@ -281,12 +290,16 @@ where
     if hello["type"] != "hello" {
         return Err(Error::Protocol);
     }
-    if body.get("scene").is_some_and(|v| !v.is_null())
-        && !hello["capabilities"]
+    let supports = |name: &str| {
+        hello["capabilities"]
             .as_array()
-            .is_some_and(|caps| caps.iter().any(|c| c == "application.scene"))
-    {
+            .is_some_and(|caps| caps.iter().any(|c| c == name))
+    };
+    if body.get("scene").is_some_and(|v| !v.is_null()) && !supports("application.scene") {
         return Err(Error::Remote("application_scene_unavailable".into()));
+    }
+    if body.get("launch_mode").is_some() && !supports("app.launch_mode") {
+        return Err(Error::Remote("launch_mode_unavailable".into()));
     }
     let mut data = serde_json::to_vec(&body).map_err(|_| Error::Protocol)?;
     if data.len() >= MAX_CONTROL_LINE {
@@ -332,7 +345,10 @@ pub async fn catalog(endpoint: &Target) -> Result<AppCatalog, Error> {
         if app.name.len() > 1024 || app.description.len() > 4096 {
             return Err(Error::Protocol);
         }
-        if !matches!(app.source.as_str(), "desktop" | "custom") {
+        if !matches!(app.source.as_str(), "desktop" | "custom")
+            || app.launch_modes.len() > 2
+            || app.launch_modes.contains(&LaunchMode::Auto)
+        {
             return Err(Error::Protocol);
         }
         validate_icon(app.icon_png.as_deref())?;
@@ -483,13 +499,20 @@ pub async fn launch_native(
     request_id: &str,
     scale_factor: u8,
     scene: Option<SceneSize>,
+    mode: Option<LaunchMode>,
 ) -> Result<Started, Error> {
     validate_id(app_id)?;
     validate_id(request_id)?;
     if !matches!(scale_factor, 1 | 2) {
         return Err(Error::Invalid("清晰度缩放必须为 1 或 2。"));
     }
+    if mode == Some(LaunchMode::Isolated) && scene.is_some() {
+        return Err(Error::Invalid("独立运行使用独立窗口画面。"));
+    }
     let mut body = json!({"type":"app.launch","version":1,"app_id":app_id,"request_id":request_id,"backend":"native","attach":false,"scale_factor":scale_factor});
+    if let Some(mode) = mode.filter(|mode| *mode != LaunchMode::Auto) {
+        body["launch_mode"] = serde_json::to_value(mode).map_err(|_| Error::Protocol)?;
+    }
     if let Some(scene) = scene {
         if scene.width < 640
             || scene.height < 480

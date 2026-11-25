@@ -17,6 +17,8 @@
 客户端 app.launch {app_id,request_id,backend:"native",attach?:bool,scale_factor?:1|2,scene?:{width,height}}；服务端 session.started {session_id,backend,display,scale_factor}。scale_factor 缺省为 1，是新实例的界面缩放偏好，不是固定分辨率，也不保证工具包实际采用。独立会话在启动前设置工具包参数，已有窗口沿用源应用的界面缩放。attach 默认 true，保留直接 WindowHost 启动并推流的兼容行为；启动器使用 attach:false，仅幂等创建会话，不占控制权，再以 session.resume 附着 WindowHost，避免连接交接竞争。相同 request_id 在已有控制端在线时仍返回同一会话；已退出会话的请求 ID 返回错误，不重新启动。
 可选 `scene` 请求源端合成的固定像素画布，必须先协商 `application.scene` 能力；缺省继续分窗口模式。画布宽 640..4096、高 480..4096、总像素不超过 8M，宽高须整除 scale_factor。首版只接受已打开的 GNOME/Wayland 目标和桥接版本 4；其他来源返回 `application_scene_unavailable`，绝不自动改为整桌面采集。scene 与缩放纳入 request_id 幂等校验。已断开的外部 Wayland 会话可重新 app.launch 切换显示方式，只替换窗口租约，保留原应用进程。独立子进程会话不通过该操作销毁。
 
+支持 `app.launch_mode` 的发布端在应用目录项返回 `launch_modes`，首项为默认动作。客户端可在 `app.launch` 中指定 `launch_mode:"desktop"|"isolated"`。`desktop` 接入匹配的真实窗口或让已登录的 GNOME 按桌面入口启动。 `isolated` 创建独立 Xvfb 会话，并沿用分窗口显示。两种模式各自复用同类会话，模式纳入 `request_id` 幂等校验。省略字段沿用旧版行为。Linux 的应用会话清单用 `launch_mode` 标明实际来源。
+
 应用会话画面只发布一个 `role:"session",surface_type:"session",parent_id:null` 的窗口，`session.list`/snapshot 的 mode 为 `scene`。原生菜单和对话框已在源端画布中合成，不另发子窗口视频。Mac 调整窗口时等比显示，不回发 window.configure；重设画布需断开后重新 app.launch。它与 mode=desktop 的授权范围不同。
 
 客户端 session.resume {session_id}；服务端 session.snapshot {session_id,windows:[完整 window.created 数据]}。

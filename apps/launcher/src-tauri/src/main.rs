@@ -391,7 +391,7 @@ async fn resume_session(
     }
     let source = (session.mode.as_deref() != Some("desktop")).then(|| auto_connect::Source {
         application_key: application_key.unwrap_or_else(|| session.app_id.clone()),
-        target_id: session.app_id.clone(),
+        target_id: launch_target_id(&session.app_id, session.launch_mode),
     });
     if source.as_ref().is_some_and(|source| {
         app.state::<auto_connect::Service>()
@@ -432,6 +432,7 @@ async fn launch_app(
     app_name: Option<String>,
     video_fps: Option<u8>,
     application_key: Option<String>,
+    launch_mode: Option<transport::LaunchMode>,
 ) -> Result<LaunchResult, LaunchFailure> {
     endpoint.validate()?;
     requested_video_fps(video_fps)?;
@@ -443,7 +444,7 @@ async fn launch_app(
     let peer = app.state::<auto_connect::Service>().peer(&app, &endpoint);
     let intent = peer.manual(&request_id, &app_id);
     let _gate = peer.gate.lock().await;
-    if let Some(result) = peer.existing(&app_id, None) {
+    if let Some(result) = peer.existing(&launch_target_id(&app_id, launch_mode), None) {
         intent.resolve();
         return Ok(result);
     }
@@ -466,6 +467,7 @@ async fn launch_app(
         app_name,
         video_fps,
         application_key,
+        launch_mode,
         false,
     )
     .await;
@@ -478,6 +480,13 @@ async fn launch_app(
     }
     result
 }
+fn launch_target_id(app_id: &str, mode: Option<transport::LaunchMode>) -> String {
+    match mode {
+        Some(transport::LaunchMode::Desktop) => format!("{app_id}.desktop"),
+        Some(transport::LaunchMode::Isolated) => format!("{app_id}.isolated"),
+        _ => app_id.to_owned(),
+    }
+}
 async fn launch_connected(
     app: tauri::AppHandle,
     endpoint: Device,
@@ -489,6 +498,7 @@ async fn launch_connected(
     app_name: Option<String>,
     video_fps: Option<u8>,
     application_key: Option<String>,
+    launch_mode: Option<transport::LaunchMode>,
     background: bool,
 ) -> Result<LaunchResult, LaunchFailure> {
     endpoint.validate()?;
@@ -516,12 +526,15 @@ async fn launch_connected(
         retry_same_request: false,
         code: None,
     })?;
+    let target_id = launch_target_id(&app_id, launch_mode);
     if let Some(session_id) =
-        host_group::lookup(&path.group, None, Some(&app_id)).map_err(|message| LaunchFailure {
-            kind: "client",
-            message,
-            retry_same_request: true,
-            code: None,
+        host_group::lookup(&path.group, None, Some(&target_id)).map_err(|message| {
+            LaunchFailure {
+                kind: "client",
+                message,
+                retry_same_request: true,
+                code: None,
+            }
         })?
     {
         let pid = spawn_host(
@@ -533,7 +546,7 @@ async fn launch_connected(
             video_fps,
             Some(auto_connect::Source {
                 application_key: application_key.unwrap_or_else(|| app_id.clone()),
-                target_id: app_id,
+                target_id,
             }),
             background,
         )
@@ -558,6 +571,7 @@ async fn launch_connected(
         &request_id,
         scale,
         scene,
+        launch_mode,
     )
     .await?;
     let pid = spawn_host(
@@ -569,7 +583,7 @@ async fn launch_connected(
         video_fps,
         Some(auto_connect::Source {
             application_key: application_key.unwrap_or_else(|| app_id.clone()),
-            target_id: app_id.clone(),
+            target_id,
         }),
         background,
     )

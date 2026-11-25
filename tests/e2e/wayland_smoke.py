@@ -25,6 +25,7 @@ p.add_argument('--agent', required=True, type=Path)
 p.add_argument('--private-bus', action='store_true', help=argparse.SUPPRESS)
 p.add_argument('--with-xwayland', action='store_true')
 p.add_argument('--logical-size-only', action='store_true', help='test retained-DPI logical window sizing only')
+p.add_argument('--launch-modes-only', action='store_true', help='compare GNOME desktop launch and isolated Xvfb launch')
 p.add_argument('--xwayland-resize-only', action='store_true', help='test live scaling and maximized Xwayland resize in the private compositor')
 p.add_argument('--xwayland-video-only', action='store_true', help='test GPU/software H264 resize and reconnect without input in the private compositor')
 p.add_argument('--logical-wayland-scale', type=int, choices=(1, 2), default=1,
@@ -89,6 +90,7 @@ if not a.private_bus:
             *(['--window-tree-only'] if a.window_tree_only else []),
             *(['--video-activity-only'] if a.video_activity_only else []),
             *(['--read-only-discovery-only'] if a.read_only_discovery_only else []),
+            *(['--launch-modes-only'] if a.launch_modes_only else []),
             *(['--application-scene-only'] if a.application_scene_only else []),
             '--scene-backend', a.scene_backend,
             '--video-color', a.video_color,
@@ -105,6 +107,15 @@ def stop_children():
             os.killpg(child.pid,signal.SIGTERM)
             try:child.wait(timeout=5)
             except subprocess.TimeoutExpired:os.killpg(child.pid,signal.SIGKILL);child.wait(timeout=5)
+
+def unmount_fixture_documents(runtime):
+    # Shell's real launcher can start xdg-document-portal. Its mount belongs
+    # to this private runtime and outlives the bus briefly during teardown.
+    path = runtime / 'doc'
+    mounted = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', str(path)],
+                             capture_output=True, text=True, check=False)
+    if mounted.stdout.strip() == 'fuse.portal':
+        subprocess.run([shutil.which('fusermount3') or 'fusermount', '-uz', str(path)], check=True)
 
 def start(cmd, env, log):
     child = subprocess.Popen(cmd, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -164,11 +175,13 @@ class Bridge:
 
 try:
     with tempfile.TemporaryDirectory(prefix='paneferry-wayland-') as tmp, ExitStack() as lifetime:
-        # Stop fixture writers before TemporaryDirectory removes their files.
-        lifetime.callback(stop_children)
         t=Path(tmp);home=t/'home';home.mkdir();data=t/'data';config=t/'config';cache=t/'cache'
         for d in [data,config,cache]:d.mkdir()
         runtime=t/'run';runtime.mkdir(mode=0o700)
+        if a.launch_modes_only:
+            lifetime.callback(unmount_fixture_documents, runtime)
+        # Stop fixture writers before unmounting or deleting their files.
+        lifetime.callback(stop_children)
         # Keep compositor sockets/startup sentinels private; only its own
         # screen-cast nodes use the logged-in user's PipeWire service.
         (runtime/'pipewire-0').symlink_to(Path(os.environ['XDG_RUNTIME_DIR'])/'pipewire-0')
@@ -280,12 +293,13 @@ try:
             wait(lambda:Path(f'/tmp/.X11-unix/X{display}').exists())
             shell=start(['gnome-shell','--headless','--wayland',*(['--no-x11'] if not a.with_xwayland else []),'--wayland-display',wayland,'--virtual-monitor',a.desktop_size if a.desktop_only else '1600x900'],env,log)
             wait(lambda:(runtime/wayland).exists())
-            app=start(['/usr/bin/python3',str(fixture),str(state),'--delayed-paste', *(['--window-tree'] if a.window_tree_only or a.application_scene_only or a.desktop_only else [])],dict(env,GDK_BACKEND='wayland'),log)
-            try:
-                wait(state.exists, seconds=60)
-            except Exception:
-                print((t/'fixture.log').read_text(errors='replace')[-10000:], file=sys.stderr)
-                raise
+            if not a.launch_modes_only:
+                app=start(['/usr/bin/python3',str(fixture),str(state),'--delayed-paste', *(['--window-tree'] if a.window_tree_only or a.application_scene_only or a.desktop_only else [])],dict(env,GDK_BACKEND='wayland'),log)
+                try:
+                    wait(state.exists, seconds=60)
+                except Exception:
+                    print((t/'fixture.log').read_text(errors='replace')[-10000:], file=sys.stderr)
+                    raise
             if a.with_xwayland:
                 display_info=wait(lambda:re.search(r'Using public X11 display (:\d+)',(t/'fixture.log').read_text()))
                 private_authority=wait(lambda:next(iter(runtime.glob('.mutter-Xwaylandauth.*')),None))
@@ -303,6 +317,10 @@ try:
                 print((t/'fixture.log').read_text(errors='replace')[-10000:],file=sys.stderr)
                 raise
             try:
+                if a.launch_modes_only:
+                    from launch_modes_test import verify
+                    verify(peer, env, state, Bridge, monitor_layout)
+                    raise SystemExit(0)
                 if a.x11_scroll_benchmark_output:
                     sys.path.insert(0, str(root / 'tests/performance'))
                     from xwayland_scroll import verify

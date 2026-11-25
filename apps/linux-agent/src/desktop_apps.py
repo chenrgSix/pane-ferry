@@ -120,6 +120,7 @@ def entry(app, theme=None):
                 description=(app.get_description() or '')[:1024],
                 icon_png=icon_png(app, theme) if theme else None,
                 startup_class=(app.get_startup_wm_class() or '')[:256],
+                dbus_activatable=app.get_boolean('DBusActivatable'),
                 executable='', argv=[], cwd=app.get_string('Path') or None,
                 snap=None, session_bus='isolated', unavailable_reason=None)
     try:

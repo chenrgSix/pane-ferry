@@ -44,6 +44,14 @@ pub enum LaunchBackend {
     #[serde(rename = "native")]
     Native,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchMode {
+    #[default]
+    Auto,
+    Desktop,
+    Isolated,
+}
 #[derive(Debug, Deserialize)]
 pub enum VideoCodec {
     #[serde(rename = "h264")]
@@ -106,6 +114,8 @@ pub enum Request {
         scale_factor: u8,
         #[serde(default)]
         scene: Option<SceneSize>,
+        #[serde(default)]
+        launch_mode: LaunchMode,
     },
     #[serde(rename = "session.resume")]
     Resume { session_id: String },
@@ -184,12 +194,16 @@ pub fn parse_request(data: &[u8]) -> Result<Request> {
     if let Request::Launch {
         scale_factor,
         scene,
+        launch_mode,
         ..
     } = &request
     {
         validate_scale(*scale_factor)?;
         if let Some(scene) = scene {
             scene.validate(*scale_factor)?;
+            if *launch_mode == LaunchMode::Isolated {
+                bail!("isolated launches do not accept a desktop scene")
+            }
         }
     }
     if let Request::StartDesktop {
@@ -438,7 +452,14 @@ mod tests {
     #[test]
     fn launch_can_prepare_without_attaching_and_keeps_old_default() {
         let old = parse_request(br#"{"type":"app.launch","version":1,"app_id":"a","request_id":"r","backend":"native"}"#).unwrap();
-        assert!(matches!(old, Request::Launch { attach: true, .. }));
+        assert!(matches!(
+            old,
+            Request::Launch {
+                attach: true,
+                launch_mode: LaunchMode::Auto,
+                ..
+            }
+        ));
         let prepared = parse_request(br#"{"type":"app.launch","version":1,"app_id":"a","request_id":"r","backend":"native","attach":false}"#).unwrap();
         assert!(matches!(prepared, Request::Launch { attach: false, .. }));
     }

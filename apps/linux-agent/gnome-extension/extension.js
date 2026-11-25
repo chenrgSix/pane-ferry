@@ -123,7 +123,7 @@ export default class PaneFerry extends Extension {
         const monitor = global.display.get_monitor_geometry(w.get_monitor());
         const parent = w.get_transient_for();
         const app = Shell.WindowTracker.get_default().get_window_app(w);
-        return {bridge_version: 10, id: String(w.get_id()), window_id: w.get_stable_sequence(), pid: w.get_pid(),
+        return {bridge_version: 11, id: String(w.get_id()), window_id: w.get_stable_sequence(), pid: w.get_pid(),
             window_kind: windowKind(w, Meta.WindowType), stack_order: order,
             app_id: app?.get_id() ?? '', name: app?.get_name() ?? w.get_wm_class() ?? '',
             title: Array.from(w.get_title() ?? '').slice(0, 256).join(''), native: w.get_client_type() === Meta.WindowClientType.WAYLAND,
@@ -199,6 +199,15 @@ export default class PaneFerry extends Extension {
             const owner = invocation.get_sender();
             if (Main.sessionMode.isLocked || (Main.sessionMode.currentMode !== 'user' && Main.sessionMode.parentMode !== 'user')) throw new Error('desktop_locked');
             if (r.op === 'list') result = global.display.sort_windows_by_stacking(this.windows()).slice(0, 128).map((w, order) => this.describe(w, order));
+            else if (r.op === 'activate_app') {
+                if (typeof r.desktop_id !== 'string' || r.desktop_id.length > 1024 ||
+                    !r.desktop_id.endsWith('.desktop') || r.desktop_id.includes('/') ||
+                    r.desktop_id.includes('\\') || r.desktop_id.includes('\0')) throw new Error('invalid_request');
+                const app = Shell.AppSystem.get_default().lookup_app(r.desktop_id);
+                if (!app?.get_app_info()?.should_show()) throw new Error('desktop_application_unavailable');
+                app.activate();
+                result = {};
+            }
             else if (r.op === 'acquire') {
                 const root = this.windows().find(w => String(w.get_id()) === r.id && w.get_pid() === r.pid);
                 if (!root) throw new Error('window_unavailable');
@@ -372,7 +381,7 @@ export default class PaneFerry extends Extension {
             }
             invocation.return_value(new GLib.Variant('(s)', [JSON.stringify({result})]));
         } catch (error) {
-            const allowed = ['desktop_locked', 'window_unavailable', 'session_controlled', 'session_limit', 'invalid_request', 'invalid_dimensions', 'invalid_text', 'clipboard_copy_failed', 'resolution_limited', 'wayland_text_unavailable'];
+            const allowed = ['desktop_locked', 'desktop_application_unavailable', 'window_unavailable', 'session_controlled', 'session_limit', 'invalid_request', 'invalid_dimensions', 'invalid_text', 'clipboard_copy_failed', 'resolution_limited', 'wayland_text_unavailable'];
             if (!allowed.includes(error.message)) console.error(`PaneFerry compositor API: ${error.message}
 ${error.stack}`);
             invocation.return_value(new GLib.Variant('(s)', [JSON.stringify({error: allowed.includes(error.message) ? error.message : 'wayland_bridge_failed'})]));

@@ -8,7 +8,7 @@ import { endpointKey, validPeerId } from "./launcher-types";
 import { connections } from "./connections";
 import { isConnectionFailure, requestFailure } from "./request-failure";
 import type { Connection } from "./connections";
-import type { AppCatalog, AppInfo, DesktopMonitor, DesktopMonitors, DesktopWindow, DesktopWindows, Endpoint, LaunchTarget, SessionInfo } from "./launcher-types";
+import type { AppCatalog, AppInfo, DesktopMonitor, DesktopMonitors, DesktopWindow, DesktopWindows, Endpoint, LaunchMode, LaunchTarget, SessionInfo } from "./launcher-types";
 import AppIcon from "./AppIcon.vue";
 import { retireLegacyPreferences } from "./connection-preferences";
 import { SavedConnections } from "./saved-connections";
@@ -99,7 +99,7 @@ const catalogExpanded = ref(false);
 const connectionNames = ref<Record<string, string>>({});
 const savedConnectionError = ref(""), savedConnectionNotice = ref("");
 const switchingConnection = ref("");
-type StartingApp = { endpoint: string; appId: string; name: string; requestKey: string; missingReads: number };
+type StartingApp = { endpoint: string; appId: string; name: string; requestKey: string; missingReads: number; mode?: LaunchMode };
 const startingApps = ref<StartingApp[]>([]), launchingAppId = ref<string | null>(null);
 type LocalNode = {device_id:string; name:string; platform?:string; sharing_enabled:boolean; permissions?:{screen_recording:boolean; accessibility:boolean}; launcher_defaults?:{applicationScene:boolean}; legacy_saved_connections?:unknown};
 let platformDefaultsApplied = false;
@@ -424,13 +424,15 @@ function scheduleStartupPoll() {
     else void readRuntime();
   }, 2000);
 }
-function reconcileStarting(sent: Endpoint, remote: SessionInfo[]) {
+function reconcileStarting(sent: Endpoint, remote: SessionInfo[], windows: DesktopWindow[]) {
   const target = endpointKey(sent);
   const ready: StartingApp[] = [], ended: StartingApp[] = [], failed: string[] = [];
   startingApps.value = startingApps.value.flatMap(item => {
     if (item.endpoint !== target) return [item];
-    const matching = remote.filter(session => session.app_id === item.appId && session.mode !== "desktop");
-    if (matching.some(session => (session.window_count ?? 0) > 0)) {
+    const matching = remote.filter(session => session.app_id === item.appId && session.mode !== "desktop" &&
+      (!item.mode || session.launch_mode === item.mode));
+    if (matching.some(session => (session.window_count ?? 0) > 0) ||
+        (item.mode === "desktop" && windows.some(window => window.app_id === item.appId))) {
       ready.push(item);
       attempts.resolve(item.requestKey);
       return [];
@@ -443,7 +445,7 @@ function reconcileStarting(sent: Endpoint, remote: SessionInfo[]) {
       attempts.resolve(item.requestKey);
       return [];
     }
-    if (!matching.length && item.missingReads >= 1) {
+    if (!matching.length && item.missingReads >= (item.mode === "desktop" ? 4 : 1)) {
       ended.push(item);
       attempts.resolve(item.requestKey);
       return [];
@@ -565,7 +567,7 @@ async function readRuntime(sent = { ...endpoint.value }) {
       notice.value = "连接暂时中断，正在自动重连…"; retryRuntime();
     } else stopRetry();
   }
-  if (running.status === "fulfilled") reconcileStarting(sent, running.value);
+  if (running.status === "fulfilled") reconcileStarting(sent, running.value, desktop.status === "fulfilled" ? desktop.value.windows : []);
   else scheduleStartupPoll();
   void readAutomatic();
 }
@@ -591,9 +593,10 @@ function record(name: string, result: Result, appId?: string, applicationKey?: s
   notice.value = result.message;
   save();
 }
-function useApplicationScene(appId: string): boolean {
+function useApplicationScene(appId: string, launchMode?: LaunchMode): boolean {
   if (!applicationScene.value || pictureMode.value === "source") return false;
-  const existing = sessions.value.filter(session => session.app_id === appId && session.mode !== "desktop");
+  const existing = sessions.value.filter(session => session.app_id === appId && session.mode !== "desktop" &&
+    (launchMode !== "desktop" || session.launch_mode === "desktop"));
   // Private application desktops retain their existing presentation. Only a
   // publisher-advertised live source can opt into the composed scene.
   if (existing.some(session => session.display !== 0)) return false;
@@ -602,8 +605,21 @@ function useApplicationScene(appId: string): boolean {
     existing.some(session => window.session_id === session.session_id));
   return candidates.length === 1 && candidates[0].application_scene === true;
 }
-async function launch(app: LaunchTarget) {
+function catalogLaunchLabel(app: AppInfo) {
+  if (app.launch_modes?.[0] === "desktop") return "在原桌面打开";
+  if (app.launch_modes?.[0] === "isolated") return "独立后台运行";
+  return "打开应用";
+}
+async function launch(app: LaunchTarget, launchMode?: LaunchMode) {
   if (busy.value || !valid.value || app.unavailable_reason || isStarting(app.id)) return;
+  if (launchMode === "desktop") {
+    const matches = desktopWindows.value.filter(window => window.app_id === app.id);
+    const source = matches.length === 1 ? matches[0] : undefined;
+    if (source?.controlled && source.session_id) {
+      await resume(source.session_id, app.name, source.icon_png || app.icon_png, app.application_key || app.id, app.id);
+      return;
+    }
+  }
   busy.value = true;
   launchingAppId.value = app.id;
   error.value = "";
@@ -611,7 +627,7 @@ async function launch(app: LaunchTarget) {
   notice.value = "";
   const sent = { ...endpoint.value };
   const scale = 1;
-  const useScene = useApplicationScene(app.id);
+  const useScene = launchMode !== "isolated" && useApplicationScene(app.id, launchMode);
   // Fixed canvas follows the local work area at launch. Local resizing scales
   // the composed image; it doesn't change popup placement behind the user's back.
   const canvasScale = Math.min(1, 4096 / window.screen.availWidth, 4096 / Math.max(240, window.screen.availHeight - 40),
@@ -620,7 +636,7 @@ async function launch(app: LaunchTarget) {
     width: Math.max(640, Math.floor(window.screen.availWidth * canvasScale)),
     height: Math.max(480, Math.floor(Math.max(240, window.screen.availHeight - 40) * canvasScale)),
   } : null;
-  const key = `${signature()}:${app.id}:native:${scale}${scene ? `:scene:${scene.width}x${scene.height}` : ""}`;
+  const key = `${signature()}:${app.id}:native:${scale}${launchMode ? `:${launchMode}` : ""}${scene ? `:scene:${scene.width}x${scene.height}` : ""}`;
   try {
     const requestId = attempts.id(key);
     const result = await invoke<Result>("launch_app", {
@@ -633,10 +649,11 @@ async function launch(app: LaunchTarget) {
       scene,
       iconPng: app.icon_png ?? null,
       applicationKey: app.application_key || app.id,
+      ...(launchMode ? { launchMode } : {}),
     });
     attempts.resolve(key);
     startingApps.value = startingApps.value.filter(item => item.endpoint !== endpointKey(sent) || item.appId !== app.id);
-    if (signature() === endpointKey(sent)) record(app.name, applicationScene.value && !useScene
+    if (signature() === endpointKey(sent)) record(app.name, launchMode !== "isolated" && applicationScene.value && !useScene
       ? { ...result, message: `${result.message} 当前入口使用兼容窗口显示。` } : result, app.id, app.application_key);
   } catch (e) {
     const failure = launchFailure(e);
@@ -645,7 +662,7 @@ async function launch(app: LaunchTarget) {
       actionConnectionError.value = isConnectionFailure(e);
       if (failure.code === "application_window_pending") {
         startingApps.value = [...startingApps.value.filter(item => item.endpoint !== endpointKey(sent) || item.appId !== app.id),
-          { endpoint: endpointKey(sent), appId: app.id, name: app.name, requestKey: key, missingReads: 0 }];
+          { endpoint: endpointKey(sent), appId: app.id, name: app.name, requestKey: key, missingReads: 0, mode: launchMode }];
         notice.value = `${app.name}启动中，正在等待应用窗口；窗口出现后会自动显示连接入口。`;
       } else {
         if (!failure.retrySameRequest) startingApps.value = startingApps.value.filter(item => item.endpoint !== endpointKey(sent) || item.appId !== app.id);
@@ -717,10 +734,11 @@ async function resume(sessionId: string, name: string, iconPng?: string | null, 
 async function connect(row: Connection) {
   if (row.controlled) return;
   const session = sessions.value.find(s => s.session_id === row.sessionId);
+  const launchMode = session?.launch_mode ?? undefined;
   const changingPresentation = session && session.display === 0 && session.mode !== "desktop" &&
-    (session.mode === "scene") !== useApplicationScene(row.appId);
+    (session.mode === "scene") !== useApplicationScene(row.appId, launchMode);
   if (row.sessionId && !changingPresentation) await resume(row.sessionId, row.name, row.icon_png, row.applicationKey, row.appId);
-  else await launch({ id: row.appId, name: row.name, icon_png: row.icon_png, application_key: row.applicationKey });
+  else await launch({ id: row.appId, name: row.name, icon_png: row.icon_png, application_key: row.applicationKey }, launchMode);
 }
 function onFocus() {
   if (disposed || !valid.value || attemptedEndpoint.value !== signature() || focusRead) return;
@@ -873,7 +891,7 @@ onUnmounted(() => {
 
         <section v-if="quickApps.length" class="quick-apps" aria-labelledby="quick-apps-title">
           <div class="section-title"><h2 id="quick-apps-title">常用与最近</h2><span class="subtle-label">仅当前设备</span></div>
-          <div class="quick-app-grid"><button v-for="app in quickApps" :key="app.id" class="quick-app" :title="app.unavailable_reason || app.name" :disabled="busy || !catalogCurrent || Boolean(app.unavailable_reason) || isStarting(app.id)" @click="launch(app)"><AppIcon :icon="app.icon_png" :name="app.name" /><span>{{ app.name }}</span><span class="quick-app-mark" aria-hidden="true">{{ favoriteIds.has(app.id) ? "★" : "↗" }}</span></button></div>
+          <div class="quick-app-grid"><button v-for="app in quickApps" :key="app.id" class="quick-app" :title="app.unavailable_reason || app.name" :aria-label="`${app.name}：${catalogLaunchLabel(app)}`" :disabled="busy || !catalogCurrent || Boolean(app.unavailable_reason) || isStarting(app.id)" @click="launch(app, app.launch_modes?.[0])"><AppIcon :icon="app.icon_png" :name="app.name" /><span>{{ app.name }}</span><span class="quick-app-mark" aria-hidden="true">{{ favoriteIds.has(app.id) ? "★" : "↗" }}</span></button></div>
         </section>
 
         <section class="catalog application-catalog" aria-labelledby="catalog-title">
@@ -896,10 +914,12 @@ onUnmounted(() => {
           </div>
           <div v-else-if="catalogApps.length" class="app-grid compact-app-grid">
             <article v-for="app in visibleApps" :key="app.id" class="app-tile">
-            <button class="app-card" :title="app.unavailable_reason || app.name" :disabled="busy || !catalogCurrent || Boolean(app.unavailable_reason) || isStarting(app.id)" @click="launch(app)">
+            <button class="app-card" :title="app.unavailable_reason || app.description || app.name" :disabled="busy || !catalogCurrent || Boolean(app.unavailable_reason) || isStarting(app.id)" @click="launch(app, app.launch_modes?.[0])">
               <AppIcon :icon="app.icon_png" :name="app.name" />
-              <span class="app-card-label"><strong>{{ app.name }}</strong><span class="app-description">{{ app.unavailable_reason || (isStarting(app.id) || launchingAppId === app.id ? "启动中…" : app.description || "打开应用") }}</span></span>
-            </button><button class="favorite-action" :class="{ favorited: favoriteIds.has(app.id) }" :aria-pressed="favoriteIds.has(app.id)" :aria-label="`${favoriteIds.has(app.id) ? '取消收藏' : '收藏'} ${app.name}`" :title="favoriteIds.has(app.id) ? '取消收藏' : '收藏应用'" @click="toggleFavorite(app)">{{ favoriteIds.has(app.id) ? "★" : "☆" }}</button>
+              <span class="app-card-label"><strong>{{ app.name }}</strong><span class="app-description">{{ app.unavailable_reason || (isStarting(app.id) || launchingAppId === app.id ? "启动中…" : app.launch_modes?.length ? catalogLaunchLabel(app) : app.description || "打开应用") }}</span></span>
+            </button>
+            <button v-if="app.launch_modes?.includes('isolated')" type="button" class="isolated-action" :aria-label="`独立运行 ${app.name}`" aria-description="在独立虚拟桌面运行，本机可同时操作" title="在独立虚拟桌面运行，本机可同时操作" :disabled="busy || !catalogCurrent || Boolean(app.unavailable_reason) || isStarting(app.id)" @click="launch(app, 'isolated')">独立运行</button>
+            <button class="favorite-action" :class="{ favorited: favoriteIds.has(app.id) }" :aria-pressed="favoriteIds.has(app.id)" :aria-label="`${favoriteIds.has(app.id) ? '取消收藏' : '收藏'} ${app.name}`" :title="favoriteIds.has(app.id) ? '取消收藏' : '收藏应用'" @click="toggleFavorite(app)">{{ favoriteIds.has(app.id) ? "★" : "☆" }}</button>
             </article>
           </div>
           <div v-else class="inline-empty">{{ search ? "没有匹配的应用，试试其他关键词。" : catalogView === "favorites" ? "还没有收藏。在全部应用中点击星号，即可固定常用入口。" : "打开或连接应用后，它会出现在这里。" }}</div>
@@ -944,10 +964,10 @@ onUnmounted(() => {
         <section v-if="custom.length" class="catalog">
           <div class="section-title"><h2>自定义入口 <span class="count">{{ custom.length }}</span></h2></div>
           <div class="app-grid">
-            <button v-for="app in custom" :key="app.id" class="app-card" :disabled="busy || !catalogCurrent || Boolean(app.unavailable_reason) || isStarting(app.id)" @click="launch(app)">
+            <button v-for="app in custom" :key="app.id" class="app-card" :disabled="busy || !catalogCurrent || Boolean(app.unavailable_reason) || isStarting(app.id)" @click="launch(app, app.launch_modes?.[0])">
               <AppIcon :icon="app.icon_png" :name="app.name" /><strong>{{ app.name }}</strong>
               <p :title="app.unavailable_reason || app.description || app.id">{{ app.unavailable_reason || app.description || app.id }}</p>
-              <span class="launch-label">{{ app.unavailable_reason ? "入口不可用" : isStarting(app.id) || launchingAppId === app.id ? "启动中…" : "打开应用 ↗" }}</span>
+              <span class="launch-label">{{ app.unavailable_reason ? "入口不可用" : isStarting(app.id) || launchingAppId === app.id ? "启动中…" : catalogLaunchLabel(app) + " ↗" }}</span>
             </button>
           </div>
         </section>

@@ -39,6 +39,8 @@ pub fn code(message: &str) -> &'static str {
         "request id conflict" => "request_id_conflict",
         "terminal clipboard cut unavailable" => "clipboard_cut_unavailable",
         "app not approved" => "app_not_approved",
+        "launch mode unavailable" => "launch_mode_unavailable",
+        "desktop launch unavailable" => "desktop_launch_unavailable",
         "desktop application unavailable" => "desktop_application_unavailable",
         "application discovery unavailable" => "application_discovery_unavailable",
         "active session limit reached" => "session_limit",

@@ -4,7 +4,7 @@ type StorageLike = {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 };
-type Snapshot = { apps: AppInfo[]; savedAt: number };
+type Snapshot = { apps: AppInfo[]; savedAt: number; launchModesKnown?: boolean };
 export type CatalogResult = {
   catalog: AppCatalog;
   savedAt: number | null;
@@ -22,6 +22,8 @@ function validApp(value: unknown): value is AppInfo {
     && typeof app.name === "string" && app.name.length <= 1024
     && typeof app.description === "string" && app.description.length <= 4096
     && (app.source === "desktop" || app.source === "custom")
+    && (app.launch_modes === undefined || (Array.isArray(app.launch_modes) && app.launch_modes.length <= 2
+      && app.launch_modes.every(mode => mode === "desktop" || mode === "isolated")))
     && (app.unavailable_reason == null || (typeof app.unavailable_reason === "string" && app.unavailable_reason.length <= 4096))
     && (app.icon_png == null || (typeof app.icon_png === "string" && app.icon_png.length <= 24 * 1024 && /^[A-Za-z0-9+/]*={0,2}$/.test(app.icon_png)));
 }
@@ -62,7 +64,7 @@ export class CatalogCache {
   }
 
   put(key: string, apps: AppInfo[]): Snapshot {
-    const snapshot = { apps, savedAt: Date.now() };
+    const snapshot = { apps, savedAt: Date.now(), launchModesKnown: true };
     this.entries.delete(key);
     this.entries.set(key, snapshot);
     while (this.entries.size > maxHosts) this.entries.delete(this.entries.keys().next().value!);
@@ -93,11 +95,18 @@ export async function readCatalog(
   refresh = false,
 ): Promise<CatalogResult> {
   const cached = cache.get(key);
-  if (cached && !refresh) return {
+  const cachedResult = cached ? {
     catalog: { apps: cached.apps, discovery_error: null },
     savedAt: cached.savedAt, fromCache: true, persisted: cache.isPersisted(key),
-  };
-  const catalog = await fetch();
+  } : undefined;
+  if (cachedResult && cached?.launchModesKnown === true && !refresh) return cachedResult;
+  let catalog: AppCatalog;
+  try {
+    catalog = await fetch();
+  } catch (error) {
+    if (cachedResult && !refresh) return cachedResult;
+    throw error;
+  }
   // A discovery failure may contain only custom entries; never erase a good list.
   if (catalog.discovery_error) return {
     catalog: { ...catalog, apps: cached?.apps ?? catalog.apps },

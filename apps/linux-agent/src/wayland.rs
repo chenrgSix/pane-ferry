@@ -154,6 +154,8 @@ struct Rpc {
 }
 fn bridge_error(code: &str) -> &'static str {
     match code {
+        "invalid_request" => "invalid request",
+        "desktop_application_unavailable" => "desktop application unavailable",
         "window_unavailable" => "unknown window",
         "session_controlled" => "session already controlled",
         "session_limit" => "active session limit reached",
@@ -205,6 +207,17 @@ impl Drop for Rpc {
         let _ = self.child.wait();
     }
 }
+pub fn activate_application(desktop_id: &str) -> Result<()> {
+    match Rpc::new()?.call(json!({"op":"activate_app","desktop_id":desktop_id})) {
+        Ok(_) => Ok(()),
+        Err(error) if error.to_string() == "invalid request" => bail!("wayland_bridge_outdated"),
+        Err(error) if error.to_string() == "wayland_bridge_unavailable" => {
+            bail!("desktop launch unavailable")
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn inventory(apps: &[crate::discovery::DesktopApp]) -> Result<Vec<Target>> {
     Ok(compositor_inventory(apps)?
         .into_iter()

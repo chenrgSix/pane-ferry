@@ -665,6 +665,7 @@ async fn tick(app: &tauri::AppHandle, endpoint: &Device, peer: &Arc<Peer>) {
         Some(window.name),
         Some(fps),
         Some(key),
+        None,
         background,
     )
     .await;

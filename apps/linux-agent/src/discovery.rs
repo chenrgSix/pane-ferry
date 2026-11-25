@@ -2,6 +2,7 @@ use crate::{process_identity, ProcessIdentity};
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use paneferry_core::{App, SessionBus};
+use paneferry_protocol::LaunchMode;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -19,11 +20,13 @@ use std::{
 #[derive(Clone, Deserialize)]
 pub struct DesktopApp {
     pub id: String,
-    desktop_id: String,
+    pub desktop_id: String,
     pub name: String,
     pub description: String,
     pub icon_png: Option<String>,
     startup_class: String,
+    #[serde(default)]
+    dbus_activatable: bool,
     pub executable: String,
     pub argv: Vec<String>,
     pub cwd: Option<PathBuf>,
@@ -49,8 +52,17 @@ impl DesktopApp {
         .then(|| format!("--force-device-scale-factor={scale}"))
     }
     pub fn public(&self) -> Value {
+        let launch_modes = match &self.unavailable_reason {
+            None => vec![LaunchMode::Desktop, LaunchMode::Isolated],
+            Some(_) if self.supports_desktop_launch() => vec![LaunchMode::Desktop],
+            Some(_) => vec![],
+        };
+        let unavailable = self
+            .unavailable_reason
+            .as_deref()
+            .filter(|_| launch_modes.is_empty());
         json!({"id":self.id,"name":self.name,"description":self.description,"icon_png":self.icon_png,
-            "source":"desktop","unavailable_reason":self.unavailable_reason})
+            "source":"desktop","unavailable_reason":unavailable,"launch_modes":launch_modes})
     }
     pub fn app(&self) -> App {
         App {
@@ -63,11 +75,21 @@ impl DesktopApp {
             existing: None,
         }
     }
-    pub fn resolve(&self) -> Result<Self> {
+    fn supports_desktop_launch(&self) -> bool {
+        self.unavailable_reason.is_none()
+            || (self.dbus_activatable
+                && self.unavailable_reason.as_deref() == Some("desktop_activation_unavailable"))
+    }
+    pub fn resolve(&self, mode: LaunchMode) -> Result<Self> {
         let entry: Option<Self> = serde_json::from_slice(&helper(&["resolve", &self.desktop_id])?)?;
         let entry = entry.context("desktop application unavailable")?;
         entry.validate()?;
-        if entry.id != self.id || entry.unavailable_reason.is_some() {
+        let available = if mode == LaunchMode::Desktop {
+            entry.supports_desktop_launch()
+        } else {
+            entry.unavailable_reason.is_none()
+        };
+        if entry.id != self.id || !available {
             bail!("desktop application unavailable")
         }
         Ok(entry)

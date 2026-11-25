@@ -28,14 +28,16 @@ export function connections(
       || windows.find(w => !w.session_id && w.id === session.app_id);
     // Session metadata can outlive the desktop window inventory during an
     // X11 withdraw/close. Do not offer a stale desktop session as a window.
-    if (session.display === 0 && !window) continue;
+    const originalDesktop = session.launch_mode === "desktop" ||
+      (session.launch_mode == null && session.display === 0);
+    if (originalDesktop && !window) continue;
     const app = apps.find(a => a.id === session.app_id);
     rows.set(`session:${session.session_id}`, {
       key: `session:${session.session_id}`, appId: session.app_id, sessionId: session.session_id,
       name: window?.name || app?.name || session.app_id,
-      title: window?.title || (session.display === 0 ? "已接管的桌面窗口" : "远程应用窗口"),
+      title: window?.title || (originalDesktop ? "已接管的桌面窗口" : session.launch_mode === "isolated" ? "独立后台会话" : "远程应用窗口"),
       icon_png: window?.icon_png || app?.icon_png,
-      kind: window || session.display === 0 ? "desktop" : "remote",
+      kind: window || originalDesktop ? "desktop" : "remote",
       minimized: window?.minimized ?? false,
       controlled: session.controlled || Boolean(window?.controlled),
       applicationKey: window?.application_key || window?.app_id || session.app_id,

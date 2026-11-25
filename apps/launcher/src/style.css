@@ -243,6 +243,7 @@ details > summary { cursor: pointer; border-radius: 4px; }
 .app-card-label { display: block; min-width: 0; }
 .app-tile strong { font-size: 12px; }
 .app-description { display: block; margin-top: 3px; font-size: 10px; line-height: 1.5; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.isolated-action { flex-shrink: 0; min-block-size: 24px; margin-inline: 4px; padding: 3px 7px; font-size: 11px; }
 .favorite-action { flex-shrink: 0; padding: 8px; margin-right: 3px; border: 0; background: transparent; color: var(--muted); font-size: 19px; }
 .favorite-action.favorited { color: var(--accent); }
 .favorite-action:hover:not(:disabled) { background: var(--accent-soft); }

@@ -281,6 +281,64 @@ test("optional scene canvas is bounded, retained on retries, and switches a deta
   } finally { mounted.unmount(); }
 });
 
+test("the desktop and independent actions keep their own request IDs and presentation", async () => {
+  const catalogApp = {...app, launch_modes:["desktop", "isolated"]};
+  const mounted = mount(storage(), {
+    list_apps: () => ({apps:[catalogApp], discovery_error:null}),
+    list_sessions: () => [],
+    list_desktop_windows: () => ({windows:[{...window("native-window"),app_id:app.id,application_scene:true}]}),
+    launch_app: () => { throw {message:"connection", retrySameRequest:true}; },
+  });
+  try {
+    await settled(mounted.state);
+    mounted.state.applicationScene = true;
+    await mounted.state.launch(catalogApp, "desktop");
+    const desktop = actions(mounted).at(-1).args;
+    assert.equal(desktop.launchMode, "desktop");
+    assert.ok(desktop.scene);
+    await mounted.state.launch(catalogApp, "isolated");
+    const isolated = actions(mounted).at(-1).args;
+    assert.equal(isolated.launchMode, "isolated");
+    assert.equal(isolated.scene, null);
+    assert.notEqual(isolated.requestId, desktop.requestId);
+    await mounted.state.launch(catalogApp, "desktop");
+    assert.equal(actions(mounted).at(-1).args.requestId, desktop.requestId);
+  } finally { mounted.unmount(); }
+});
+
+test("the catalog reuses a connected original window and scene changes stay in desktop mode", async () => {
+  const catalogApp = {...app, launch_modes:["desktop", "isolated"]};
+  let controlled = true;
+  const mounted = mount(storage(), {
+    list_apps: () => ({apps:[catalogApp], discovery_error:null}),
+    list_sessions: () => [
+      {...session("original", app.id, 0, controlled), mode:"app", launch_mode:"desktop"},
+      {...session("isolated", app.id, 228, true), mode:"app", launch_mode:"isolated"},
+    ],
+    list_desktop_windows: () => ({
+      windows:[{...window("native-window", "original", controlled),app_id:app.id,application_scene:true}],
+      unavailable_reason:null,
+    }),
+  });
+  try {
+    await settled(mounted.state);
+    await mounted.state.launch(catalogApp, "desktop");
+    assert.equal(actions(mounted).at(-1).command, "resume_session");
+    assert.equal(actions(mounted).at(-1).args.sessionId, "original");
+    await mounted.state.launch(catalogApp, "isolated");
+    assert.equal(actions(mounted).at(-1).command, "launch_app");
+    assert.equal(actions(mounted).at(-1).args.launchMode, "isolated");
+
+    controlled = false;
+    await mounted.state.refresh();
+    mounted.state.applicationScene = true;
+    await mounted.state.connect(mounted.state.runningConnections.find(row => row.sessionId === "original"));
+    assert.equal(actions(mounted).at(-1).command, "launch_app");
+    assert.equal(actions(mounted).at(-1).args.launchMode, "desktop");
+    assert.ok(actions(mounted).at(-1).args.scene);
+  } finally { mounted.unmount(); }
+});
+
 test("30/60 frame preference persists and reaches launch, resume and whole desktop without duplicating requests", async () => {
   const saved = storage();
   saved.setItem("lan-remoteapp.connection", JSON.stringify({endpoint, videoFPS:30}));
