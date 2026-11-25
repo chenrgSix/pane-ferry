@@ -9,6 +9,25 @@ function contains(area, {x, y}) {
     return x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
 }
 
+function drivesPointer(device) {
+    const type = device.get_device_type();
+    return type === Clutter.InputDeviceType.POINTER_DEVICE || type === Clutter.InputDeviceType.TOUCHPAD_DEVICE;
+}
+
+function closestDesktopPoint(areas, point) {
+    let closest, distance = Infinity;
+    for (const area of areas) {
+        const x = Math.max(area.x, Math.min(point.x, area.x + area.width - 1));
+        const y = Math.max(area.y, Math.min(point.y, area.y + area.height - 1));
+        const squared = (x - point.x) ** 2 + (y - point.y) ** 2;
+        if (squared < distance) {
+            closest = {x, y};
+            distance = squared;
+        }
+    }
+    return closest;
+}
+
 export class LocalPointer {
     constructor() {
         this.backend = global.backend;
@@ -16,34 +35,56 @@ export class LocalPointer {
         this.cursor = this.backend.get_cursor_tracker();
         this.seat = Clutter.get_default_backend().get_default_seat();
         this.connectors = new Set();
-        this.deviceSignal = 0;
         this.layoutSignal = 0;
         this.positionSignal = 0;
         this.returnSource = 0;
+        this.lastPointerLocal = null;
+        this.returnToSaved = false;
         this.lastDesktopPosition = null;
+        this.lastWarpFrom = null;
+        // Keep the current input source across output creation and reconnect.
+        // A device already in use will not emit last-device-changed again.
+        this.deviceSignal = this.backend.connect('last-device-changed', (_backend, device) => this.deviceChanged(device));
     }
 
     add(connector) {
         this.connectors.add(connector);
         this.updateLayout();
-        if (this.deviceSignal) return;
+        if (this.layoutSignal) return;
         this.layoutSignal = this.manager.connect('monitors-changed', () => this.updateLayout());
-        this.deviceSignal = this.backend.connect('last-device-changed', (_backend, device) => {
-            const type = device?.get_device_type();
-            if ((type !== Clutter.InputDeviceType.POINTER_DEVICE && type !== Clutter.InputDeviceType.TOUCHPAD_DEVICE) ||
-                !device.get_device_node()) {
-                this.stopWatchingPosition();
-            } else if (!this.positionSignal) {
-                this.positionSignal = this.cursor.connect('position-invalidated', () => this.positionChanged());
-                this.positionChanged();
-            }
-        });
+        if (this.lastPointerLocal ?? !this.seat.list_devices().some(d => drivesPointer(d) && !d.get_device_node())) {
+            this.lastPointerLocal = true;
+            this.startWatchingPosition();
+        }
     }
 
     remove(connector) {
         if (!this.connectors.delete(connector)) return;
         if (this.connectors.size) this.updateLayout();
-        else this.destroy();
+        else this.stopWatchingLayout();
+    }
+
+    deviceChanged(device) {
+        const node = device?.get_device_node();
+        // Mutter's internal pointer (including our warp) is absent from the
+        // seat's device list. EIS devices are registered on the seat.
+        if (device && !node && !this.seat.list_devices().includes(device)) return;
+        if (node && drivesPointer(device)) {
+            const reclaim = !this.lastPointerLocal;
+            this.lastPointerLocal = true;
+            if (this.layoutSignal) {
+                this.startWatchingPosition();
+                this.positionChanged(reclaim);
+            }
+        } else {
+            if (!node) this.lastPointerLocal = false;
+            this.stopWatchingPosition();
+        }
+    }
+
+    startWatchingPosition() {
+        if (!this.positionSignal)
+            this.positionSignal = this.cursor.connect('position-invalidated', () => this.positionChanged());
     }
 
     updateLayout() {
@@ -64,47 +105,83 @@ export class LocalPointer {
         if (this.desktopAreas.some(area => contains(area, point))) this.lastDesktopPosition = point;
     }
 
-    positionChanged() {
-        const [point, modifiers] = this.cursor.get_pointer();
+    positionChanged(reclaim = false) {
+        const [point] = this.cursor.get_pointer();
         if (this.desktopAreas.some(area => contains(area, point))) {
             this.lastDesktopPosition = point;
-        } else if (!this.returnSource && this.canReturn(point, modifiers)) {
-            // Mutter sends last-device-changed at default idle priority. Let an
-            // incoming EIS motion update the device before treating a crossing
-            // into the private output as a hardware mouse movement.
-            this.returnSource = GLib.idle_add(GLib.PRIORITY_LOW, () => {
-                this.returnSource = 0;
-                const [current, state] = this.cursor.get_pointer();
-                if (this.canReturn(current, state)) {
-                    const saved = this.lastDesktopPosition;
-                    const {x, y} = saved && this.desktopAreas.some(area => contains(area, saved)) ? saved : {
-                        x: this.fallback.x + this.fallback.width / 2,
-                        y: this.fallback.y + this.fallback.height / 2,
-                    };
-                    this.seat.warp_pointer(Math.floor(x), Math.floor(y));
-                }
-                return GLib.SOURCE_REMOVE;
-            });
+            this.lastWarpFrom = null;
+            this.cancelReturn();
+            return;
         }
+        if (!this.canReturn(point)) {
+            this.cancelReturn();
+            return;
+        }
+        // A locked pointer constraint can reject a warp. Wait for movement
+        // before retrying the same position.
+        if (!reclaim && point.x === this.lastWarpFrom?.x && point.y === this.lastWarpFrom.y) return;
+        this.returnToSaved ||= reclaim;
+        if (this.returnSource) return;
+        // Let Mutter's device notification cancel a crossing caused by EIS.
+        this.returnSource = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            this.returnSource = 0;
+            if (this.tryReturn()) {
+                // The shared cursor reports motion, and Wayland clients can
+                // consume button releases before Shell actor handlers see them.
+                this.returnSource = GLib.timeout_add(GLib.PRIORITY_LOW, 25, () => {
+                    const held = this.tryReturn();
+                    if (!held) this.returnSource = 0;
+                    return held;
+                });
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
-    canReturn(point, modifiers) {
-        return this.fallback && !Main.sessionMode.isLocked && !(modifiers & buttons) &&
+    tryReturn() {
+        const [point, modifiers] = this.cursor.get_pointer();
+        if (this.canReturn(point)) {
+            if (modifiers & buttons) return GLib.SOURCE_CONTINUE;
+            const saved = this.lastDesktopPosition;
+            let target;
+            if (!this.returnToSaved) target = closestDesktopPoint(this.desktopAreas, point);
+            else if (saved && this.desktopAreas.some(area => contains(area, saved))) target = saved;
+            else target = {x: this.fallback.x + this.fallback.width / 2, y: this.fallback.y + this.fallback.height / 2};
+            this.lastWarpFrom = point;
+            this.seat.warp_pointer(Math.floor(target.x), Math.floor(target.y));
+        }
+        this.returnToSaved = false;
+        return GLib.SOURCE_REMOVE;
+    }
+
+    canReturn(point) {
+        return this.fallback && !Main.sessionMode.isLocked &&
             this.privateAreas.some(area => contains(area, point));
+    }
+
+    cancelReturn() {
+        if (this.returnSource) GLib.source_remove(this.returnSource);
+        this.returnSource = 0;
+        this.returnToSaved = false;
     }
 
     stopWatchingPosition() {
         if (this.positionSignal) this.cursor.disconnect(this.positionSignal);
-        if (this.returnSource) GLib.source_remove(this.returnSource);
-        this.positionSignal = this.returnSource = 0;
+        this.positionSignal = 0;
+        this.lastWarpFrom = null;
+        this.cancelReturn();
+    }
+
+    stopWatchingLayout() {
+        this.stopWatchingPosition();
+        if (this.layoutSignal) this.manager.disconnect(this.layoutSignal);
+        this.layoutSignal = 0;
+        this.lastDesktopPosition = null;
     }
 
     destroy() {
-        this.stopWatchingPosition();
-        if (this.deviceSignal) this.backend.disconnect(this.deviceSignal);
-        if (this.layoutSignal) this.manager.disconnect(this.layoutSignal);
-        this.deviceSignal = this.layoutSignal = 0;
+        this.stopWatchingLayout();
+        this.backend.disconnect(this.deviceSignal);
         this.connectors.clear();
-        this.lastDesktopPosition = null;
     }
 }

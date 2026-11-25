@@ -4,13 +4,15 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../../apps/linux-agent/gnome-extension/localPointer.js', import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-const types = {POINTER_DEVICE: 1, TOUCHPAD_DEVICE: 2, KEYBOARD_DEVICE: 3};
+const types = {POINTER_DEVICE: 1, TOUCHPAD_DEVICE: 2, KEYBOARD_DEVICE: 3, TABLET_DEVICE: 4};
 const heldButton = 1 << 8;
 const device = (type, node = null) => ({get_device_type: () => type, get_device_node: () => node});
 const mouse = device(types.POINTER_DEVICE, '/dev/input/event1');
 const touchpad = device(types.TOUCHPAD_DEVICE, '/dev/input/event2');
 const keyboard = device(types.KEYBOARD_DEVICE, '/dev/input/event3');
+const tablet = device(types.TABLET_DEVICE, '/dev/input/event4');
 const remote = device(types.POINTER_DEVICE);
+const compositor = device(types.POINTER_DEVICE);
 
 function signals() {
     const listeners = new Map();
@@ -25,7 +27,7 @@ function signals() {
     };
 }
 
-function fixture() {
+function fixture({existingRemote = false, constrainWarp = false} = {}) {
     const local = {x: -200, y: 0, width: 200, height: 200};
     const secondary = {x: 0, y: 0, width: 200, height: 200};
     const virtual = {x: 200, y: 0, width: 400, height: 300};
@@ -39,20 +41,33 @@ function fixture() {
         get_monitor_for_connector: name => connectors.get(name) ?? -1,
     };
     const backend = {...signals(), get_monitor_manager: () => manager, get_cursor_tracker: () => cursor};
-    const warps = [], pending = new Map(), sessionMode = {isLocked: false};
-    const seat = {warp_pointer(x, y) { warps.push([x, y]); position = {x, y}; }};
+    const warps = [], sources = new Map(), sessionMode = {isLocked: false};
+    const devices = new Set(existingRemote ? [remote] : []);
+    const seat = {
+        list_devices: () => [...devices],
+        warp_pointer(x, y) {
+            warps.push([x, y]);
+            if (!constrainWarp) position = {x, y};
+        },
+    };
     const Clutter = {
         InputDeviceType: types, ModifierType: {BUTTON1_MASK: heldButton},
         get_default_backend: () => ({get_default_seat: () => seat}),
     };
     const GLib = {
-        PRIORITY_LOW: 300, SOURCE_REMOVE: false,
+        PRIORITY_LOW: 300, SOURCE_REMOVE: false, SOURCE_CONTINUE: true,
         idle_add(priority, handler) {
             assert.equal(priority, 300, 'return must run after Mutter updates the input device');
-            pending.set(++nextSource, handler);
+            sources.set(++nextSource, {handler, timer: false});
             return nextSource;
         },
-        source_remove(id) { assert.ok(pending.delete(id)); },
+        timeout_add(priority, interval, handler) {
+            assert.equal(priority, 300);
+            assert.ok(interval > 0);
+            sources.set(++nextSource, {handler, timer: true});
+            return nextSource;
+        },
+        source_remove(id) { assert.ok(sources.delete(id)); },
     };
     const display = {
         get_monitor_geometry: index => [local, secondary, virtual][index],
@@ -61,30 +76,71 @@ function fixture() {
     const LocalPointer = vm.runInNewContext(source + '\nLocalPointer;',
         {Clutter, GLib, Main: {sessionMode}, global: {backend, display}});
     const pointer = new LocalPointer();
+    function dispatch(timer) {
+        for (const [id, source] of [...sources]) {
+            if (source.timer === timer && !source.handler()) sources.delete(id);
+        }
+    }
     return {
         pointer, warps, cursor, sessionMode, connectors,
         reads: () => reads,
+        pending: () => sources.size,
         subscriptions: () => backend.count() + manager.count() + cursor.count(),
         layoutChanged: () => manager.emit('monitors-changed'),
-        deviceChanged: input => backend.emit('last-device-changed', input),
+        deviceChanged(input) {
+            if (input === remote) devices.add(input);
+            backend.emit('last-device-changed', input);
+        },
         move(x, y, state = 0) {
             position = {x, y};
             modifiers = state;
             cursor.emit('position-invalidated');
         },
-        flush() {
-            for (const [id, handler] of pending) {
-                pending.delete(id);
-                assert.equal(handler(), GLib.SOURCE_REMOVE);
-            }
-        },
+        releaseButton() { modifiers = 0; },
+        positionInvalidated() { cursor.emit('position-invalidated'); },
+        flush: () => dispatch(false),
+        tick: () => dispatch(true),
     };
 }
 
 {
+    const f = fixture({existingRemote: true});
+    f.deviceChanged(mouse);
+    f.pointer.add('Meta-0');
+    f.move(120, 70);
+    f.move(250, 70);
+    f.flush();
+    assert.deepEqual(f.warps, [[199, 70]], 'edge is guarded at acquisition with the same local device');
+
+    f.positionInvalidated();
+    f.deviceChanged(compositor);
+    f.move(290, 82);
+    f.deviceChanged(mouse);
+    f.flush();
+    assert.deepEqual(f.warps.at(-1), [199, 82], 'after a warp, the same mouse continues to follow the edge');
+
+    f.pointer.remove('Meta-0');
+    f.pointer.add('Meta-0');
+    f.move(201, 83);
+    f.flush();
+    assert.deepEqual(f.warps.at(-1), [199, 83], 'recreated output keeps the active local source');
+}
+{
+    const f = fixture({existingRemote: true});
+    f.pointer.add('Meta-0');
+    f.move(245, 75);
+    f.flush();
+    assert.deepEqual(f.warps, [], 'an already active remote pointer can continue without a device change');
+    f.deviceChanged(mouse);
+    f.flush();
+    assert.deepEqual(f.warps, [[-33, 50]], 'first known local movement recovers the saved desktop position');
+}
+{
     const f = fixture();
     f.pointer.add('Meta-0');
+    f.move(250, 60);
     f.deviceChanged(remote);
+    f.flush();
     const before = f.reads();
     f.move(250, 60);
     f.move(290, 60);
@@ -104,6 +160,12 @@ function fixture() {
     f.deviceChanged(keyboard);
     f.flush();
     assert.equal(f.warps.length, 1, 'keyboard activity leaves pointer focus alone');
+
+    f.pointer.remove('Meta-0');
+    f.pointer.add('Meta-0');
+    f.move(300, 110);
+    f.flush();
+    assert.equal(f.warps.length, 1, 'reopening while the remote device is active preserves remote motion');
 }
 {
     const f = fixture();
@@ -113,17 +175,48 @@ function fixture() {
     f.move(250, 70, heldButton);
     f.flush();
     assert.deepEqual(f.warps, [], 'a held button retains the active drag');
+    f.tick();
+    assert.deepEqual(f.warps, []);
+    f.releaseButton();
+    f.tick();
+    assert.deepEqual(f.warps, [[199, 70]], 'button release clamps to the edge even without pointer motion');
+    assert.equal(f.pending(), 0);
+
+    f.move(255, 77);
     f.sessionMode.isLocked = true;
-    f.move(251, 70);
     f.flush();
-    assert.deepEqual(f.warps, [], 'screen lock retains control of the pointer');
+    assert.equal(f.warps.length, 1, 'screen lock cancels a queued warp');
     f.sessionMode.isLocked = false;
     f.move(252, 70);
     f.flush();
-    assert.deepEqual(f.warps, [[120, 70]], 'the same touchpad cannot get stuck across the private edge');
+    assert.deepEqual(f.warps.at(-1), [199, 70], 'the same touchpad cannot get stuck across the private edge');
 }
 {
     const f = fixture();
+    f.deviceChanged(remote);
+    f.pointer.add('Meta-0');
+    f.move(250, 80, heldButton);
+    f.deviceChanged(mouse);
+    f.flush();
+    assert.equal(f.pending(), 1);
+    f.releaseButton();
+    f.tick();
+    assert.deepEqual(f.warps, [[-33, 50]], 'a stationary physical release also completes a pending handoff');
+
+    f.move(265, 90, heldButton);
+    f.flush();
+    f.deviceChanged(remote);
+    f.releaseButton();
+    f.tick();
+    assert.equal(f.warps.length, 1, 'renewed remote control cancels the pending release check');
+    assert.equal(f.pending(), 0);
+    f.deviceChanged(tablet);
+    f.flush();
+    assert.equal(f.warps.length, 1, 'a separate tablet sprite does not move the shared mouse pointer');
+}
+{
+    const f = fixture();
+    f.deviceChanged(remote);
     f.pointer.add('Meta-0');
     f.connectors.delete('DP-1');
     f.layoutChanged();
@@ -144,15 +237,29 @@ function fixture() {
     f.connectors.delete('DP-2');
     f.pointer.add('Meta-0');
     f.pointer.add('Meta-1');
+    f.connectors.delete('Meta-0');
     f.pointer.remove('Meta-0');
     f.move(100, 80);
     f.deviceChanged(mouse);
     f.flush();
-    assert.deepEqual(f.warps, [[-33, 50]], 'another private output stays guarded after release');
+    assert.deepEqual(f.warps, [[-1, 80]], 'another private output stays guarded after release');
     f.move(120, 80);
     f.pointer.remove('Meta-1');
     f.flush();
     assert.equal(f.warps.length, 1, 'the last release cancels a queued return');
+    assert.equal(f.subscriptions(), 1, 'only the input-source observer stays armed for reconnect');
+    f.pointer.destroy();
     assert.equal(f.subscriptions(), 0);
 }
-console.log('PASS: hardware pointer handoff, remote motion, drag and lock, monitor changes and release');
+{
+    const f = fixture({constrainWarp: true});
+    f.deviceChanged(mouse);
+    f.pointer.add('Meta-0');
+    f.move(250, 80);
+    f.flush();
+    f.positionInvalidated();
+    f.deviceChanged(compositor);
+    f.flush();
+    assert.equal(f.warps.length, 1, 'a constrained warp does not keep retrying its own synthetic event');
+}
+console.log('PASS: initial and reconnected pointer handoff, edge clamp, remote motion, button release and teardown');
