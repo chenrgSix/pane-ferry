@@ -11,7 +11,7 @@ root = Path(__file__).resolve().parents[2]
 deb = Path(sys.argv[1]).resolve()
 fields = subprocess.check_output(['dpkg-deb', '--field', str(deb)], text=True)
 assert 'Package: paneferry\n' in fields
-for dependency in ('libc6 (>= ', 'libwebkit2gtk-4.1-0', 'libei1', 'python3-websocket', 'gstreamer1.0-plugins-bad', 'xdg-desktop-portal'):
+for dependency in ('libc6 (>= ', 'libwebkit2gtk-4.1-0', 'libei1', 'gstreamer1.0-plugins-bad', 'xdg-desktop-portal'):
     assert dependency in fields, dependency
 with tempfile.TemporaryDirectory(prefix='paneferry-deb-check-') as temporary:
     extracted = Path(temporary)/'package'

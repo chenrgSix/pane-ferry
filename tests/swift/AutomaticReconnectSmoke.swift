@@ -51,66 +51,32 @@ struct AutomaticReconnectSmoke {
         return icon
     }
 
-    static func verifyNoPageScaleRequests() {
-        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
-        let app = AppDelegate(options: Options(app: "chatgpt-fixture", session: nil,
+    static func verifyWindowScaleMetadata() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(options: Options(app: "scale-fixture", session: nil,
             native: NativeRoute(peer: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", state: "/tmp/fixture", helper: "/tmp/fixture/bridge")), clipboard: board)
-        defer { app.stopRecovery(); for host in app.windows.values { host.closeLocally() } }
-        var sent: [[String: Any]] = []; app.wireSink = { sent.append($0) }
-        var sequence = 0
-        func receive(_ object: [String: Any]) {
-            sequence += 1
-            var message = object; message["session_id"] = "page-scale"; message["seq"] = sequence
-            app.receive(Incoming(object: message, image: nil))
+        defer {
+            app.stopRecovery()
+            for host in app.windows.values { host.closeLocally() }
         }
-        func window(_ id: Int, supported: Bool = true, visible: Bool = true, role: String = "toplevel", parent: Int? = nil, scale: Int = 1) -> [String: Any] {
-            var value: [String: Any] = ["type": "window.created", "window_id": id, "width": 640 * scale, "height": 480 * scale,
-                "geometry_revision": 1, "scale_factor": 1, "page_scale_factor": scale, "presentation_scale_factor": scale,
-                "page_scale_supported": supported, "visible": visible, "role": role]
-            if let parent { value["parent_id"] = parent }
-            return value
+        let scales: [Int?] = [nil, 1, 2]
+        for (index, scale) in scales.enumerated() {
+            let id = UInt32(index + 1)
+            var metadata: [String: Any] = [
+                "window_id": id, "width": 1280, "height": 960, "geometry_revision": 1, "visible": false,
+                "presentation_scale_factor": 2,
+            ]
+            if let scale { metadata["scale_factor"] = scale }
+            app.updateWindow(metadata, create: true)
+            let host = app.windows[id]!
+            let expected = scale ?? 1
+            precondition(host.rendering.scale == expected)
+            let divisor = CGFloat(expected)
+            precondition(host.rendering.points(width: 1280, height: 960) ==
+                NSSize(width: 1280 / divisor, height: 960 / divisor))
         }
-        func scales() -> [[String: Any]] { sent.filter { $0["type"] as? String == "window.page-scale" } }
-        let hello = Incoming(object: ["type": "hello", "capabilities": ["native.h264", "window.page-scale"]], image: nil)
-        app.receive(hello)
-        precondition(scales().isEmpty, "hello cannot scale an unattached window")
-        receive(["type": "session.started"])
-        receive(window(42))
-        precondition(scales().isEmpty, "ordinary attach must not request a restart-dependent page adapter")
-        receive(window(42)); receive(window(42, scale: 2)); receive(window(42))
-        receive(window(43, supported: false))
-        receive(window(44, role: "popup"))
-        receive(window(45, parent: 42))
-        var desktop = window(46); desktop["surface_type"] = "desktop"; receive(desktop)
-        var scene = window(48); scene["surface_type"] = "session"; receive(scene)
-        receive(window(47, visible: false)); receive(window(47))
-        precondition(scales().isEmpty, "metadata, visibility and composed scenes never request page scaling")
-        let host = app.windows[42]!
-        receive(window(42))
-        NSApp.activate(ignoringOtherApps: true); host.window.makeKeyAndOrderFront(nil)
-        let deadline = Date().addingTimeInterval(2)
-        while NSApp.keyWindow !== host.window, Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-            while let event = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
-        }
-        precondition(NSApp.keyWindow === host.window, "expected root key window; allowed=\(host.window.canBecomeKey), visible=\(host.window.isVisible), active=\(NSApp.isActive), actual=\(String(describing: NSApp.keyWindow?.title))")
-        let retiredAction = NSSelectorFromString("togglePageScale")
-        precondition(!app.responds(to: retiredAction), "the retired page-scale action must not remain callable")
-        let display = NSApp.mainMenu!.items.compactMap { $0.submenu }.first { $0.title == "显示" }!
-        precondition(!display.items.contains { $0.action == retiredAction }, "display menu must not expose page scaling")
-        let frame = host.window.frame
-        app.pauseConnection(); app.recovering = true; app.connected = true; app.lastSequence = 0; sequence = 0
-        app.receive(hello)
-        precondition(scales().isEmpty, "reconnect must wait for the new authoritative snapshot")
-        receive(["type": "session.snapshot", "windows": [window(42), window(43, supported: false)]])
-        precondition(scales().isEmpty,
-                     "reconnect must not enable an optional adapter or require preparing/restarting the source app")
-        precondition(app.windows[42] === host && host.window.frame == frame)
-        app.pauseConnection(); app.connected = true; app.recovering = true; app.lastSequence = 0; sequence = 0
-        app.receive(Incoming(object: ["type": "hello", "capabilities": ["native.h264"]], image: nil))
-        receive(["type": "session.snapshot", "windows": [window(42)]])
-        precondition(scales().isEmpty, "older peers without page-scale capability remain compatible")
-        print("PASS: ordinary attach/reconnect/visibility never requests page scaling; retired 2x control is absent from the display menu")
+        print("PASS: source window metadata uses native 1x/2x scale and defaults older windows to 1x")
     }
 
     static func main() throws {
@@ -249,7 +215,7 @@ struct AutomaticReconnectSmoke {
         launch.session = "known"; launch.ready = false; launch.receive(hello)
         precondition(sent.last?["type"] as? String == "session.resume" && sent.last?["session_id"] as? String == "known")
         launch.stopRecovery()
-        verifyNoPageScaleRequests()
+        verifyWindowScaleMetadata()
         print("PASS: real transport subprocess loss automatically resumes the same NSWindow/session, resets stream sequence, preserves resolution, drops offline input and stops on quit; launch idempotence")
         print("PASS: bounded Ubuntu PNG with alpha over fragmented stdin; non-PNG/oversized icons rejected; application Dock icon survives reconnect")
         print("PASS: shared Ubuntu authorization state stays scoped to the session, survives frame metadata, clears on readiness and does not block reconnect")

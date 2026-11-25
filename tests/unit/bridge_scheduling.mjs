@@ -18,18 +18,12 @@ function fixture(native = false) {
         get_work_area_current_monitor: () => ({x: 0, y: 0, width: 1920, height: 1080})};
     const main = {sessionMode: {isLocked: false, currentMode: 'user'}, activateWindow(w) { activations.push(w); }};
     const activations = [], windows = [root];
-    const display = {focus_window: null, sort_windows_by_stacking: value => value,
-        get_monitor_geometry: () => ({width: 4352, height: 2432})};
-    const monitors = new Map();
-    const manager = {get_monitors: () => [...monitors.values()],
-        get_monitor_for_connector: name => monitors.has(name) ? 1 : -1};
-    const backend = {get_monitor_manager: () => manager};
+    const display = {focus_window: null, sort_windows_by_stacking: value => value};
     const ShellBridge = vm.runInNewContext(source + '\nPaneFerry;', {
         Extension: class {}, Gio: {}, GLib: {get_monotonic_time: () => ++now, uuid_string_random: () => `token-${++now}`,
             Variant: class { constructor(_signature, value) { this.value = value; } }},
         Meta: {WindowClientType: {WAYLAND: 1, X11: 2}, WindowType: types},
-        Main: main, global: {get_window_actors: () => windows.map(meta_window => ({meta_window})), backend, display},
-        windowKind, preservesPopupFocus, console,
+        Main: main, global: {get_window_actors: () => windows.map(meta_window => ({meta_window})), display}, windowKind, preservesPopupFocus, console,
     });
     const bridge = new ShellBridge();
     bridge.describe = w => ({window_id: w.get_stable_sequence()});
@@ -42,7 +36,7 @@ function fixture(native = false) {
         });
         return {promise, replies};
     }
-    return {bridge, lease, root, main, display, activations, windows, monitors, call};
+    return {bridge, lease, root, main, display, activations, windows, call};
 }
 for (const native of [false, true]) {
     const f = fixture(native);
@@ -130,45 +124,3 @@ for (const nativeFirst of [false, true]) {
     assert.ok(!f.bridge.scope(f.root).includes(cycle));
 }
 console.log('PASS: mixed X11/Wayland leases follow capture capability in both acquisition orders; native subtrees, duplicate protection and input boundaries retained');
-
-{
-    const f = fixture();
-    const active = new Set();
-    f.bridge.parkingOutputs = new Map();
-    f.bridge.localPointer = {watchOutput(monitor) {
-        assert.ok(!active.has(monitor));
-        active.add(monitor);
-        return () => active.delete(monitor);
-    }};
-    const monitor = (connector, serial, virtual = true) => ({
-        get_connector: () => connector, get_serial: () => serial, is_virtual: () => virtual,
-        get_product: () => 'Virtual remote monitor', get_vendor: () => 'MetaVendor', is_primary: () => false,
-    });
-    f.monitors.set('Meta-0', monitor('Meta-0', 'existing'));
-    const send = async (op, fields, owner) => {
-        const {promise, replies} = f.call(op, fields, owner);
-        await promise;
-        return replies[0];
-    };
-    assert.ok((await send('prepare_pointer_output')).result);
-    assert.equal((await send('guard_output', {connector: 'Meta-0', serial: 'existing'})).error, 'window_unavailable');
-    f.monitors.set('Meta-1', monitor('Meta-1', 'new', false));
-    const target = {connector: 'Meta-1', serial: 'new'};
-    assert.equal((await send('guard_output', target)).error, 'window_unavailable');
-    f.monitors.set('Meta-1', monitor('Meta-1', 'new'));
-    f.monitors.set('Meta-2', monitor('Meta-2', 'other'));
-    assert.equal((await send('guard_output', target)).error, 'window_unavailable');
-    f.monitors.delete('Meta-2');
-    assert.equal((await send('guard_output', {...target, serial: 'old'})).error, 'window_unavailable');
-    assert.equal((await send('guard_output', target, ':foreign')).error, 'window_unavailable');
-    assert.ok((await send('guard_output', target)).result);
-    assert.ok((await send('guard_output', target)).result);
-    assert.deepEqual([...active], [f.monitors.get('Meta-1')]);
-    assert.ok((await send('unguard_output', {}, ':foreign')).result);
-    assert.equal(active.size, 1, 'another sender cannot remove the guard');
-    assert.ok((await send('unguard_output')).result);
-    assert.equal(active.size, 0);
-    assert.equal(f.bridge.parkingOutputs.size, 0);
-    assert.equal(f.bridge.leases.size, 1, 'page parking leaves the app session count alone');
-    console.log('PASS: page parking guards only the newly created output for its owning D-Bus sender');
-}

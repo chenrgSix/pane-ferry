@@ -294,19 +294,14 @@ class Viewer:
         self.box.pack_start(self.notice, False, False, 0)
         if self.overlay: self.notice.set_no_show_all(True); self.notice.hide()
         self.rate_label = None
-        self.page_box=None; self.updating_page=False; self.fullscreen=False;self.restore_button=None
+        self.fullscreen = False
+        self.restore_button = None
         if owner is None:
             self.rate_label = Gtk.Label(label='帧率：自动协商中')
             toolbar=Gtk.Box(spacing=10);toolbar.pack_start(self.rate_label,True,True,0)
             self.restore_button=Gtk.Button(label='恢复源窗口');self.restore_button.set_no_show_all(True)
             self.restore_button.connect('clicked',lambda *_:self.send(type='window.focus'))
             toolbar.pack_start(self.restore_button,False,False,0)
-            self.page_box=Gtk.Box(spacing=5);self.page_box.set_no_show_all(True)
-            self.page_box.pack_start(Gtk.Label(label='页面缩放'),False,False,0)
-            self.page_scale=Gtk.ComboBoxText()
-            for factor in (1,2):self.page_scale.append(str(factor),f'{factor*100}%')
-            self.page_scale.set_active_id('1');self.page_scale.connect('changed',self.page_changed)
-            self.page_box.pack_start(self.page_scale,False,False,0);toolbar.pack_start(self.page_box,False,False,0)
             fullscreen=Gtk.Button(label='全屏');fullscreen.connect('clicked',self.toggle_fullscreen)
             toolbar.pack_start(fullscreen,False,False,0);self.box.pack_start(toolbar,False,False,0)
         self.box.pack_start(self.view, True, True, 0)
@@ -348,10 +343,6 @@ class Viewer:
         self.fullscreen=not self.fullscreen
         if self.fullscreen:self.window.fullscreen()
         else:self.window.unfullscreen()
-
-    def page_changed(self,*_):
-        if not self.updating_page and self.page_scale.get_active_id():
-            self.send(type='window.page-scale',scale=int(self.page_scale.get_active_id()))
 
     def refresh_activity(self):
         if not self.ready or not self.activity_supported or self.closed.is_set():return False
@@ -471,11 +462,6 @@ class Viewer:
         self.presentation = presentation(value)
         self.fixed_canvas = value.get('surface_type') in ('desktop','session') or value.get('role') in ('desktop','session')
         self.window_id = value['window_id']; self.width = value['width']; self.height = value['height']; self.revision = value['geometry_revision']
-        if self.page_box:
-            if value.get('page_scale_supported'):
-                self.page_box.show();self.page_scale.show();self.page_box.get_children()[0].show()
-                self.updating_page=True;self.page_scale.set_active_id(str(value.get('page_scale_factor',1)));self.updating_page=False
-            else:self.page_box.hide()
         self.window.set_title(str(value.get('title', self.name))[:512] + ' · ' + self.name)
         self.ready = True
         self.status('已连接 · H.264 · ' + ('关闭此窗口仅断开连接' if self is self.owner else '关闭此窗口将关闭远程预览'))

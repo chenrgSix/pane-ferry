@@ -198,9 +198,6 @@ impl WindowBackend for LogicalX11 {
         let (width, height) = self.native_size(id, width, height)?;
         self.source.configure(id, width, height)
     }
-    fn configure_native(&self, id: u32, width: u32, height: u32) -> Result<()> {
-        self.source.configure(id, width, height)
-    }
     fn focus(&self, id: u32) -> Result<()> {
         self.source.focus(id)
     }

@@ -14,7 +14,7 @@
 窗口还可返回 `application_key`（目录应用 ID，未匹配目录时使用可执行路径的 SHA-256 标识）与 `auto_connectable`。前者仅用于按应用保存偏好，不是窗口身份或授权依据；后者排除菜单、工具提示等不应独立打开的表面。旧发布端缺失时自动接入关闭，手动连接保持可用。已经属于受控会话的跨进程 Wayland 对话框仍返回该会话的 `session_id`，避免另建接收窗口。
 
 接管从 window.list 返回的 id 仍使用 app.launch，不允许客户端传 PID、显示号、认证文件或任意 XID 作为接入目标。服务端注册并复核 XRes 客户 PID、同 UID、进程启动时间、可执行身份和选中窗口，仅该主窗口及关联弹窗进入会话。同 PID 的其他主窗口不属于这个会话。session_id 非空时从远程会话区重连，避免重复接管。
-客户端 app.launch {app_id,request_id,backend:"native",attach?:bool,scale_factor?:1|2,scene?:{width,height}}；服务端 session.started {session_id,backend,display,scale_factor}。scale_factor 缺省为 1，是新实例的界面缩放偏好，不是固定分辨率，也不保证工具包实际采用。独立会话在启动前设置工具包参数；已有窗口的原生应用缩放保持原值；当前 Mac 客户端不再启用专用页面高清。attach 默认 true，保留直接 WindowHost 启动并推流的兼容行为；启动器使用 attach:false，仅幂等创建会话，不占控制权，再以 session.resume 附着 WindowHost，避免连接交接竞争。相同 request_id 在已有控制端在线时仍返回同一会话；已退出会话的请求 ID 返回错误，不重新启动。
+客户端 app.launch {app_id,request_id,backend:"native",attach?:bool,scale_factor?:1|2,scene?:{width,height}}；服务端 session.started {session_id,backend,display,scale_factor}。scale_factor 缺省为 1，是新实例的界面缩放偏好，不是固定分辨率，也不保证工具包实际采用。独立会话在启动前设置工具包参数，已有窗口沿用源应用的界面缩放。attach 默认 true，保留直接 WindowHost 启动并推流的兼容行为；启动器使用 attach:false，仅幂等创建会话，不占控制权，再以 session.resume 附着 WindowHost，避免连接交接竞争。相同 request_id 在已有控制端在线时仍返回同一会话；已退出会话的请求 ID 返回错误，不重新启动。
 可选 `scene` 请求源端合成的固定像素画布，必须先协商 `application.scene` 能力；缺省继续分窗口模式。画布宽 640..4096、高 480..4096、总像素不超过 8M，宽高须整除 scale_factor。首版只接受已打开的 GNOME/Wayland 目标和桥接版本 4；其他来源返回 `application_scene_unavailable`，绝不自动改为整桌面采集。scene 与缩放纳入 request_id 幂等校验。已断开的外部 Wayland 会话可重新 app.launch 切换显示方式，只替换窗口租约，保留原应用进程。独立子进程会话不通过该操作销毁。
 
 应用会话画面只发布一个 `role:"session",surface_type:"session",parent_id:null` 的窗口，`session.list`/snapshot 的 mode 为 `scene`。原生菜单和对话框已在源端画布中合成，不另发子窗口视频。Mac 调整窗口时等比显示，不回发 window.configure；重设画布需断开后重新 app.launch。它与 mode=desktop 的授权范围不同。
@@ -34,9 +34,7 @@ display 为本地 X11 显示号，允许 0；原生 Wayland 使用 0 占位，�
 
 window.configure {window_id,width,height}；window.focus {window_id}；window.close.request {window_id}。
 
-声明 `window.page-scale` 的 Agent 接受 `window.page-scale {window_id,scale:1|2}`，仅已接管的受支持 ChatGPT XWayland 主窗口可用。2 表示当前页面布局倍率的两倍，同时移到同 GNOME 会话的私有虚拟显示器；1 结束本次租约、恢复原页面及窗口几何并移除虚拟显示器。1× 不创建输出，不改变原生 `scale_factor`。虚拟显示器不可用时拒绝本次 2× 请求，不保留部分修改。该扩展仅保留与旧客户端的协议兼容；当前 Mac WindowHost 已移除入口及触发代码，连接、重连和菜单操作都不请求页面缩放。远端不能提供 URL、调试端口、JavaScript、PID 或启动参数，也不能借此重启应用。
-
-窗口元数据另有 `page_scale_supported:bool`、`page_scale_factor:1|2` 和 `presentation_scale_factor:1|2`；最后一项是源密度乘页面租约倍率，用于新版 Mac 的逻辑尺寸换算。其他窗口保持各自密度；实际捕获宽高、几何版本和帧验证继续生效。页面支持标记仅表示候选适配器，实际开启仍需验证调试入口、布局和唯一目标。`page_scale_*` 错误带窗口号，只拒绝本次操作。正常关闭、传输断开和发布器退出会恢复租约；下次连接由控制端重新申请，Agent 不跨连接保留租约。详见[ChatGPT 页面高清](chatgpt-page-scale.md)。
+已下线的 `window.page-scale` 按未知请求处理。
 
 Linux 应用窗口的显式 window.focus 也用于恢复已最小化或隐藏的受控窗口；普通输入不隐式恢复隐藏窗口。Mac 接收端保留隐藏主窗口的本地恢复入口，等待源端 visible:true 后恢复输入。隐藏的菜单与子窗口不创建恢复占位页。
 

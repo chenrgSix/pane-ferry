@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix='paneferry-test-') as tmp:
         s,f=connect()
         def request(v): f.write(json.dumps(v).encode()+b'\n'); return json.loads(f.readline())
         hello=request(dict(type='hello',version=1)); assert hello['type']=='hello' and hello['version']==1
+        assert 'display.scale' in hello['capabilities'] and 'window.page-scale' not in hello['capabilities']
         apps=request(dict(type='app.list',version=1)); assert apps['apps'][0]['id']=='approved'; assert 'executable' not in apps['apps'][0]
         err=request(dict(type='app.launch',version=1,app_id='not-approved',request_id='r1',backend='native')); assert err['type']=='error'
         err=request(dict(type='app.launch',version=1,app_id='approved;id',request_id='r2',backend='native')); assert err['type']=='error'
@@ -27,7 +28,15 @@ with tempfile.TemporaryDirectory(prefix='paneferry-test-') as tmp:
         f.write(b'{"type":"session.detach","version":1}\n'); assert f.readline()==b''; f.close(); s.close()
         s,f=connect(); f.write(b'{"type":"hello","version":99}\n'); assert f.readline()==b'';f.close();s.close()
         s,f=connect(); f.write(b'{"type":"hello","version":1,"command":"id"}\n'); assert f.readline()==b'';f.close();s.close()
-        print('PASS: handshake, private socket mode, catalog, unknown app, injection, sequence, detach, wrong version, unknown fields')
+        with socket.socket(socket.AF_UNIX) as old:
+            old.settimeout(3)
+            old.connect(str(sockpath))
+            with old.makefile('rwb', buffering=0) as stream:
+                stream.write(b'{"type":"hello","version":1}\n')
+                assert json.loads(stream.readline())['type'] == 'hello'
+                stream.write(b'{"type":"window.page-scale","version":1,"window_id":7,"scale":2}\n')
+                assert stream.readline() == b''
+        print('PASS: handshake, private socket mode, catalog, unknown app, injection, sequence, detach, wrong version, unknown fields and retired page scale')
     finally:
         proc.terminate(); proc.wait(timeout=5)
     assert not sockpath.exists(), 'socket removed on SIGTERM'

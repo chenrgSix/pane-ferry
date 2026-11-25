@@ -18,7 +18,6 @@ const XML = `<node><interface name="io.paneferry.Windows1"><method name="Call"><
 export default class PaneFerry extends Extension {
     enable() {
         this.leases = new Map();
-        this.parkingOutputs = new Map();
         this.localPointer = new LocalPointer();
         this.textInput = new TextInput();
         this.idleTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
@@ -48,9 +47,7 @@ export default class PaneFerry extends Extension {
         this.ownerSignal = Gio.DBus.session.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', null, Gio.DBusSignalFlags.NONE,
             (_c, _s, _p, _i, _n, params) => {
                 const [name, , owner] = params.deep_unpack();
-                if (owner) return;
-                for (const [token, lease] of this.leases) if (lease.owner === name) this.release(token);
-                this.releaseParkingOutput(name);
+                if (!owner) for (const [token, lease] of this.leases) if (lease.owner === name) this.release(token);
             });
     }
     disable() {
@@ -61,7 +58,6 @@ export default class PaneFerry extends Extension {
         if (this.name) Gio.bus_unown_name(this.name);
         this.object?.unexport();
         for (const token of this.leases?.keys() ?? []) this.release(token);
-        for (const owner of this.parkingOutputs?.keys() ?? []) this.releaseParkingOutput(owner);
         this.localPointer?.destroy();
         this.object = null; this.ownerSignal = 0; this.name = 0;
     }
@@ -72,33 +68,6 @@ export default class PaneFerry extends Extension {
         if (lease?.unmanaged) lease.root.disconnect(lease.unmanaged);
         if (lease?.scene) lease.scene.close();
         else lease?.output?.close();
-    }
-    releaseParkingOutput(owner) {
-        this.parkingOutputs.get(owner)?.unwatch?.();
-        this.parkingOutputs.delete(owner);
-    }
-    guardParkingOutput(parking, connector, serial) {
-        if (parking.unwatch) {
-            if (parking.connector === connector && parking.serial === serial) return;
-            throw new Error('window_unavailable');
-        }
-        const manager = global.backend.get_monitor_manager();
-        const added = manager.get_monitors().filter(monitor => !parking.before.has(monitor.get_connector()));
-        const [monitor] = added;
-        // Identify the one new, active Monitor from the page helper's
-        // RecordVirtual call, including its instance serial.
-        if (added.length !== 1 || monitor.get_connector() !== connector || monitor.get_serial() !== serial ||
-            !monitor.is_virtual() || monitor.get_vendor() !== 'MetaVendor' ||
-            monitor.get_product() !== 'Virtual remote monitor' || monitor.is_primary())
-            throw new Error('window_unavailable');
-        const index = manager.get_monitor_for_connector(connector);
-        if (index < 0) throw new Error('window_unavailable');
-        const area = global.display.get_monitor_geometry(index);
-        if (area.width !== 4352 || area.height !== 2432) throw new Error('window_unavailable');
-        parking.unwatch = this.localPointer.watchOutput(monitor);
-        parking.connector = connector;
-        parking.serial = serial;
-        parking.before.clear();
     }
     prepareOutput(lease) {
         lease.lastUse = GLib.get_monotonic_time();
@@ -232,21 +201,6 @@ export default class PaneFerry extends Extension {
                 const token = GLib.uuid_string_random();
                 this.leases.set(token, {owner, desktop: true, root: null, output: null});
                 result = {token};
-            } else if (r.op === 'prepare_pointer_output') {
-                if (!this.parkingOutputs.has(owner)) {
-                    if (this.parkingOutputs.size >= 16) throw new Error('session_limit');
-                    const monitors = global.backend.get_monitor_manager().get_monitors();
-                    this.parkingOutputs.set(owner, {before: new Set(monitors.map(monitor => monitor.get_connector()))});
-                }
-                result = {};
-            } else if (r.op === 'guard_output') {
-                const parking = this.parkingOutputs.get(owner);
-                if (!parking) throw new Error('window_unavailable');
-                this.guardParkingOutput(parking, r.connector, r.serial);
-                result = {};
-            } else if (r.op === 'unguard_output') {
-                this.releaseParkingOutput(owner);
-                result = {};
             } else {
                 const lease = this.leases.get(r.token);
                 if (!lease || lease.owner !== owner) throw new Error('window_unavailable');

@@ -809,9 +809,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if type == "error" {
             // Display server error code, not an arbitrary message potentially containing app data.
             let code = object["code"] as? String ?? "unknown"
-            if code.hasPrefix("page_scale_") {
-                alert("远端旧版显示模式无法继续，请重新连接普通窗口。", key: code); return
-            }
             if code == "resolution_limited" {
                 if let number = unsignedInteger(object["window_id"]), number <= UInt32.max,
                    let host = windows[UInt32(number)] {
@@ -1013,11 +1010,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
               let w = object["width"] as? Int, let h = object["height"] as? Int,
               w > 0, h > 0, w <= 4096, h <= 4096, w * h <= maximumPixels,
               let rev = unsignedInteger(object["geometry_revision"]) else { return }
-        // Source/compositor scale stays on the wire unchanged. A page lease
-        // explicitly supplies a separate presentation density for this window.
-        let scaleValue = object["presentation_scale_factor"] != nil
-            ? unsignedInteger(object["presentation_scale_factor"])
-            : (object["scale_factor"] == nil ? 1 : unsignedInteger(object["scale_factor"]))
+        let scaleValue = object["scale_factor"] == nil ? 1 : unsignedInteger(object["scale_factor"])
         guard let scale = scaleValue, scale <= 2, let rendering = RenderGeometry(scale: Int(scale)) else { transport.disconnect(); return }
         let id = UInt32(number)
         guard let presentation = WindowPresentation.parse(object, width: w, height: h) else { return }

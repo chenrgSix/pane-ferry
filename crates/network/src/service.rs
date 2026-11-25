@@ -1272,7 +1272,6 @@ fn allowed_request(value: &Value) -> bool {
                     | "window.close"
                     | "window.close.request"
                     | "window.configure"
-                    | "window.page-scale"
                     | "input.pointer"
                     | "input.key"
                     | "input.key.logical"
@@ -1335,6 +1334,14 @@ pub async fn receive_bulk<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_page_scale_is_not_forwarded() {
+        assert!(!allowed_request(&json!({
+            "version": 1, "type": "window.page-scale", "window_id": 7, "scale": 2
+        })));
+    }
+
     fn test_service() -> (tempfile::TempDir, Arc<Service>) {
         // macOS Unix socket paths must stay short; Windows has no /tmp.
         #[cfg(unix)]

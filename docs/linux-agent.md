@@ -77,14 +77,6 @@ Agent 仅在组件可用时声明 `native.h264`；当前视频链路要求 H.264
 
 `deploy/firefox-x11.sh` 仅保留为显式隔离测试工具，不是接管原 Firefox 的产品路径。原窗口、账号与标签页通过下述 Wayland 接管路径保留，不复制或创建替代浏览器配置。
 
-## ChatGPT 页面高清与虚拟显示器
-
-新增的可选适配器支持已准备调试入口的 `/usr/lib/chatgpt/ChatGPT` XWayland 主窗口，源密度必须为 1×，依赖 `/usr/bin/python3`、`python3-websocket` 和 libX11。它通过应用页面自己的布局缩放变量和浏览器 WebView CSS 布局，在目标客户区增大后重新绘制；不修改 XSettings、全局 DPI 或同进程其他主窗口。仅验证当前布局版本，未知布局明确拒绝。
-
-应用没有调试入口时，在 Ubuntu 本地显式运行 `paneferry-agent prepare-chatgpt PID`。命令校验同 UID、准确可执行路径和原进程启动参数；仅对普通无额外参数的启动发送 SIGTERM，等待退出后用原 profile 重新启动，并添加 `--remote-debugging-address=127.0.0.1 --remote-debugging-port=0`。不强杀、不复制账号；已准备的进程直接返回成功。调试入口具有应用控制能力，仅接受该主进程持有的回环监听端口，远程协议不暴露 CDP。此命令会重启整个 ChatGPT 进程，应先保存该应用的工作。
-
-新版 Mac WindowHost 接管受支持的目标 ChatGPT 主窗口后自动开启 2× 页面高清，重连后自动重新开启；2× 同时将目标迁移到同会话的私有虚拟显示器，1× 不迁移。在“显示 → ChatGPT 页面高清（2×）”可对本次连接手动关闭。关闭高清、关闭控制窗口或连接断开会恢复页面、原位置和大小，并释放虚拟显示器。虚拟输出需要 Python GI/Gio 和 Mutter RecordVirtual，已验证 GNOME 50；创建失败时恢复并拒绝本次高清。此默认策略仅作用于目标 ChatGPT 页面，不覆盖其他应用、系统原生菜单/文件对话框，也不提供独立输入席位。完整边界和实测见 [ChatGPT 页面高清](chatgpt-page-scale.md)。
-
 ## 接入现有 GNOME Wayland 窗口
 
 支持 GNOME 50（当前在 50.1 隔离桌面测试）。将 `apps/linux-agent/gnome-extension/` 安装到用户的 `gnome-shell/extensions/paneferry@local/` 并启用。普通本地 D-Bus 窗口接口提供元数据、目标窗口的尺寸/焦点操作与租约；不启用 Shell Eval，不改变其他用户、全局缩放或桌面分辨率。当前是同用户组件间的范围校验，不是额外的操作系统沙箱。
@@ -109,7 +101,7 @@ Ubuntu Wayland / Xwayland 原桌面的键鼠由 **窗渡 PaneFerry Agent** 统�
 
 远程操作把指针带到虚拟屏后，移动 Ubuntu 的实体鼠标或触控板可把指针接回上一次可见的桌面位置。本机指针滑进虚拟屏时会贴回最近的桌面边缘。接回时如果本机鼠标按钮仍按着，等按钮释放后再归位。两端共用 GNOME 的一个指针，可以交替操作。
 
-Ubuntu Agent 保留的 ChatGPT 2× 旧协议也支持虚拟屏指针接回。更新 Ubuntu Agent 和 GNOME 扩展并重新登录后，检查窗口桥接返回 `bridge_version:8`，确认新版扩展已加载。[页面高清兼容说明](chatgpt-page-scale.md)
+指针接回由 GNOME 扩展提供。更新扩展并重新登录后，检查窗口桥接返回 `bridge_version:8` 或更高版本。
 
 系统返回的恢复凭据保存在 `~/.local/state/lan-remoteapp/desktop-authorization.json`，文件 0600、目录 0700，不传给控制端、不记录到日志。每次成功恢复立即原子替换一次性凭据。Agent 或 portal 服务重启后，重新接管会自动恢复；操作系统撤销授权、凭据丢失/损坏，或者首次没有允许“记住”时，系统可能要求重新确认。用户取消后不会因继续打字不断弹窗，主动重新连接才再次申请。
 

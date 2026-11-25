@@ -153,9 +153,10 @@ try:
     assert all('window_id' not in e for e in events if e['type']=='video.activity')
     viewer.refresh_activity()
     until(lambda:[e for e in events if e['type']=='video.activity'][-1]['state']!='suspended')
-    viewer.metadata(dict(fixture.members[42],page_scale_supported=True,page_scale_factor=1),viewer.epoch)
-    viewer.page_scale.set_active_id('2')
-    until(lambda:any(e['type']=='window.page-scale' and e['scale']==2 for e in events))
+    toolbar = viewer.restore_button.get_parent()
+    visible_controls = [child for child in toolbar.get_children() if child.get_visible()]
+    viewer.metadata(dict(fixture.members[42], page_scale_supported=True, page_scale_factor=1), viewer.epoch)
+    assert [child for child in toolbar.get_children() if child.get_visible()] == visible_controls
     assert automatic_video_fps(0)==60 and automatic_video_fps(120_000)==90
     viewer.refresh_video_rate(120_000)
     until(lambda:any(e['type']=='video.configure' and e['max_fps']==75 for e in events))
