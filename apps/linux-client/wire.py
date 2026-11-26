@@ -142,7 +142,8 @@ TERMINAL_LAUNCH_ERRORS = frozenset((
     'application_multiple_windows', 'application_start_failed', 'wayland_bridge_unavailable',
     'wayland_bridge_outdated', 'wayland_capture_unavailable', 'session_expired', 'session_exited',
     'request_id_conflict', 'app_not_approved', 'desktop_application_unavailable',
-    'desktop_secrets_unavailable', 'session_limit', 'request_history_limit',
+    'launch_mode_unavailable', 'desktop_launch_unavailable', 'desktop_secrets_unavailable',
+    'session_limit', 'request_history_limit',
 ))
 
 
