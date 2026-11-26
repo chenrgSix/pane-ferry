@@ -958,7 +958,10 @@ mod tests {
                 self.0.send("pointer")?;
                 Ok(())
             }
-            fn release_button(&self, _: u8) {}
+            fn release_button(&self, button: u8) {
+                assert_eq!(button, 1);
+                self.0.send("button release").unwrap();
+            }
             fn key(&self, _: u8, pressed: bool) -> Result<()> {
                 self.0.send(if pressed { "press" } else { "release" })?;
                 Ok(())
@@ -968,10 +971,17 @@ mod tests {
             }
             fn release_all(&self) {}
         }
-        struct Geometry(u32);
+        struct Geometry {
+            id: u32,
+            local_active: Arc<AtomicBool>,
+        }
         impl DesktopGeometry for Geometry {
-            fn input_target(&self, id: u32, _: bool) -> Result<bool> {
-                anyhow::ensure!(id == self.0, "unknown window");
+            fn input_target(&self, id: u32, focus: bool) -> Result<bool> {
+                anyhow::ensure!(id == self.id, "unknown window");
+                anyhow::ensure!(
+                    !focus || !self.local_active.load(Ordering::Relaxed),
+                    "local_input_active"
+                );
                 Ok(true)
             }
             fn resize(&self, _: u32, _: u32, _: u32) -> Result<bool> {
@@ -984,8 +994,13 @@ mod tests {
                 _: i32,
                 _: u32,
                 _: u32,
+                _: u8,
             ) -> Result<Option<(i32, i32)>> {
-                anyhow::ensure!(id == self.0, "unknown window");
+                anyhow::ensure!(id == self.id, "unknown window");
+                anyhow::ensure!(
+                    !self.local_active.load(Ordering::Relaxed),
+                    "local_input_active"
+                );
                 Ok(Some((10, 20)))
             }
         }
@@ -1005,14 +1020,28 @@ mod tests {
         )?);
         let (events, received) = mpsc::channel();
         backend.set_desktop_input(Arc::new(Input(events)));
-        backend.set_desktop_geometry(Box::new(Geometry(window.window_id)));
+        let local_active = Arc::new(AtomicBool::new(false));
+        backend.set_desktop_geometry(Box::new(Geometry {
+            id: window.window_id,
+            local_active: Arc::clone(&local_active),
+        }));
         painter.grab_server()?.check()?;
         let (finished, done) = mpsc::channel();
         let worker = thread::spawn(move || {
             let result = (|| -> Result<()> {
                 backend.key(window.window_id, 0x61, true)?;
-                backend.key(window.window_id, 0x61, false)?;
                 backend.pointer(window.window_id, 10, 20, 1, true)?;
+                local_active.store(true, Ordering::Relaxed);
+                assert_eq!(
+                    backend
+                        .key(window.window_id, 0x62, true)
+                        .unwrap_err()
+                        .to_string(),
+                    "local_input_active"
+                );
+                backend.pointer(window.window_id, 10, 20, 0, false)?;
+                backend.key(window.window_id, 0x61, false)?;
+                backend.pointer(window.window_id, 10, 20, 1, false)?;
                 backend.windows.get_mut(&window.window_id).unwrap().visible = false;
                 assert_eq!(
                     backend
@@ -1039,7 +1068,7 @@ mod tests {
         result.context("input waited for the grabbed X server")??;
         assert_eq!(
             received.try_iter().collect::<Vec<_>>(),
-            ["press", "release", "pointer"]
+            ["press", "pointer", "release", "button release"]
         );
         Ok(())
     }

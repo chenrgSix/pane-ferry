@@ -160,6 +160,7 @@ fn bridge_error(code: &str) -> &'static str {
         "session_controlled" => "session already controlled",
         "session_limit" => "active session limit reached",
         "desktop_locked" => "desktop_locked",
+        "local_input_active" => "local_input_active",
         "resolution_limited" => "resolution_limited",
         "wayland_bridge_unavailable" => "wayland_bridge_unavailable",
         "wayland_capture_unavailable" => "wayland_capture_unavailable",
@@ -337,7 +338,11 @@ impl Backend {
         let mut rpc = Rpc::new()?;
         let lease = rpc.call(target.acquire_request(scale, scene))?;
         if lease["on_desktop"] != true || target.info.minimized {
-            rpc.call(json!({"op":"focus", "window_id":target.info.window_id}))?;
+            if let Err(error) = rpc.call(json!({"op":"focus", "window_id":target.info.window_id})) {
+                if error.to_string() != "local_input_active" {
+                    return Err(error);
+                }
+            }
         }
         let keymap =
             X11::connect_existing(desktop.display, &desktop.authority, target.identity.pid)?;
@@ -516,10 +521,13 @@ impl Backend {
         let code = self.keymap.keycode(key)?;
         self.input.key(control, true)?;
         std::thread::sleep(Duration::from_millis(12));
-        let result = self.input.key(code, true).and_then(|_| {
-            std::thread::sleep(Duration::from_millis(12));
-            self.input.key(code, false)
-        });
+        let result = self
+            .focus(id)
+            .and_then(|_| self.input.key(code, true))
+            .and_then(|_| {
+                std::thread::sleep(Duration::from_millis(12));
+                self.input.key(code, false)
+            });
         std::thread::sleep(Duration::from_millis(12));
         let released = self.input.key(control, false);
         if result.is_err() || released.is_err() {
@@ -988,7 +996,7 @@ impl WindowBackend for Backend {
             self.rpc
                 .borrow_mut()
                 .call(json!({"op":"pointer_target", "window_id":id,
-                "x":x,"y":y,"width":window.width,"height":window.height,"focus":focus}))
+                "x":x,"y":y,"width":window.width,"height":window.height,"button":button,"focus":focus}))
         } else {
             if focus {
                 self.focus(id)?;
@@ -1004,6 +1012,12 @@ impl WindowBackend for Backend {
         };
         let position = match position {
             Ok(position) => position,
+            Err(error) if error.to_string() == "local_input_active" => {
+                if (1..=3).contains(&button) && !pressed {
+                    self.input.release_button(button);
+                }
+                return Ok(());
+            }
             Err(_) if (scene || guarded) && button > 0 && !pressed => {
                 self.input.release_all();
                 return Ok(());
@@ -1192,6 +1206,7 @@ pub struct X11Geometry {
     identity: ProcessIdentity,
     root_xid: u32,
     input_targets: RefCell<HashMap<u32, u32>>,
+    input_priority: bool,
 }
 impl X11Geometry {
     fn compositor_id<'a>(windows: &'a Value, pid: u32, xid: u32) -> Option<&'a str> {
@@ -1216,12 +1231,13 @@ impl X11Geometry {
             return Ok(None);
         };
         let identity = process_identity(pid)?;
-        rpc.call(json!({"op":"acquire","id":compositor_id,"pid":pid}))?;
+        let lease = rpc.call(json!({"op":"acquire","id":compositor_id,"pid":pid}))?;
         Ok(Some(Box::new(Self {
             rpc: RefCell::new(rpc),
             identity,
             root_xid: xid,
             input_targets: RefCell::new(HashMap::new()),
+            input_priority: lease["window"]["bridge_version"].as_u64().unwrap_or(0) >= 12,
         })))
     }
     fn scope(&self, xid: u32) -> Result<Value> {
@@ -1255,10 +1271,21 @@ impl X11Geometry {
             .as_array()
             .is_some_and(|scope| scope.iter().any(|w| w["xwindow"] == xid)))
     }
+    fn check_input(&self, motion: bool) -> Result<()> {
+        if self.input_priority {
+            self.rpc
+                .borrow_mut()
+                .call(json!({"op":"check_input","motion":motion}))?;
+        }
+        Ok(())
+    }
 }
 impl paneferry_backend_x11::DesktopGeometry for X11Geometry {
     fn input_target(&self, window: u32, focus: bool) -> Result<bool> {
         let Some(id) = self.input_targets.borrow().get(&window).copied() else {
+            if focus {
+                self.check_input(false)?;
+            }
             return Ok(false);
         };
         if process_identity(self.identity.pid).ok().as_ref() != Some(&self.identity) {
@@ -1356,18 +1383,21 @@ impl paneferry_backend_x11::DesktopGeometry for X11Geometry {
         y: i32,
         width: u32,
         height: u32,
+        button: u8,
     ) -> Result<Option<(i32, i32)>> {
         let id = self.input_targets.borrow().get(&window).copied();
         if process_identity(self.identity.pid).ok().as_ref() != Some(&self.identity) {
             bail!("approved existing process unavailable")
         }
-        let mut request = json!({"op":"locate_x11","x":x,"y":y,"width":width,"height":height});
+        let mut request =
+            json!({"op":"locate_x11","x":x,"y":y,"width":width,"height":height,"button":button});
         if let Some(id) = id {
             request["window_id"] = json!(id);
         } else {
             // The backend retains fresh XRES checks on this legacy path. Keep
             // compositor coordinate conversion/panning even without a binding.
             if !self.scoped(window)? {
+                self.check_input(button == 0)?;
                 return Ok(None);
             }
             request["xwindow"] = json!(window);
@@ -1407,6 +1437,7 @@ mod tests {
                 // Same XID, different compositor object: never rebind on input.
                 json!({"result":[{"xwindow":42,"window_id":88}]}),
                 json!({"error":"window_unavailable"}),
+                json!({"error":"local_input_active"}),
                 json!({"result":[{"xwindow":42,"window_id":77}]}),
                 json!({"result":{"x":12,"y":34}}),
             ] {
@@ -1425,9 +1456,10 @@ mod tests {
             identity: process_identity(std::process::id())?,
             root_xid: 42,
             input_targets: RefCell::new(HashMap::from([(42, 77)])),
+            input_priority: true,
         };
         assert!(geometry.input_target(42, true)?);
-        assert_eq!(geometry.pointer(42, 1, 2, 100, 100)?, Some((12, 34)));
+        assert_eq!(geometry.pointer(42, 1, 2, 100, 100, 0)?, Some((12, 34)));
         assert_eq!(
             geometry.input_target(42, false).unwrap_err().to_string(),
             "unknown window"
@@ -1436,9 +1468,13 @@ mod tests {
             geometry.input_target(42, true).unwrap_err().to_string(),
             "unknown window"
         );
-        assert!(!geometry.input_target(43, true)?);
+        assert_eq!(
+            geometry.input_target(43, true).unwrap_err().to_string(),
+            "local_input_active",
+            "fallback focus must respect local input"
+        );
         geometry.input_targets.borrow_mut().clear();
-        assert_eq!(geometry.pointer(42, 1, 2, 100, 100)?, Some((12, 34)));
+        assert_eq!(geometry.pointer(42, 1, 2, 100, 100, 1)?, Some((12, 34)));
         let requests = fixture.join().unwrap()?;
         assert_eq!(requests[0], json!({"op":"focus","window_id":77}));
         assert_eq!(requests[1]["op"], "locate_x11");
@@ -1449,8 +1485,10 @@ mod tests {
             requests[3], requests[0],
             "no list/acquire fallback during input"
         );
-        assert_eq!(requests[4]["op"], "scope");
-        assert_eq!(requests[5]["xwindow"], 42);
+        assert_eq!(requests[4], json!({"op":"check_input","motion":false}));
+        assert_eq!(requests[5]["op"], "scope");
+        assert_eq!(requests[6]["xwindow"], 42);
+        assert_eq!(requests[6]["button"], 1);
         assert!(requests[5].get("window_id").is_none());
         Ok(())
     }

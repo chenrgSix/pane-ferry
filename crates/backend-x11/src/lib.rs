@@ -65,6 +65,7 @@ pub trait DesktopGeometry: Send {
         y: i32,
         width: u32,
         height: u32,
+        button: u8,
     ) -> Result<Option<(i32, i32)>>;
 }
 /// Compositor client coordinates, independent of Xwayland backing pixels.
@@ -985,10 +986,15 @@ impl Backend {
         if self.windows[&id].role == "popup" {
             return Ok(());
         }
-        if !self.windows[&id].visible {
-            if self.windows[&id].role == "popup" {
-                bail!("window is hidden")
+        if let Some(geometry) = &self.desktop_geometry {
+            if geometry.input_target(id, true)? {
+                return Ok(());
             }
+        }
+        self.focus_x11(id)
+    }
+    fn focus_x11(&self, id: u32) -> Result<()> {
+        if !self.windows[&id].visible {
             // An explicit focus request is also the controller's restore action.
             // Let the WM remap the managed window before attempting input focus.
             self.conn.map_window(id)?.check()?;
@@ -1065,7 +1071,13 @@ impl Backend {
                 Err(_) => break,
             }
         }
-        self.focus(id)
+        self.focus_x11(id)
+    }
+    fn focus_for_clipboard(&self, id: u32) -> Result<()> {
+        if self.compositor_input(id, true)? {
+            return Ok(());
+        }
+        self.focus_for_input(id)
     }
     pub fn close(&self, id: u32) -> Result<()> {
         self.known(id)?;
@@ -1104,12 +1116,20 @@ impl Backend {
         if let Some(input) = &self.desktop_input {
             if let Some(geometry) = &self.desktop_geometry {
                 let window = &self.windows[&id];
-                let point = geometry.pointer(id, x, y, window.width, window.height);
-                if point.is_err() && button > 0 && !pressed {
-                    input.release_all();
-                    return Ok(());
-                }
-                if let Some((px, py)) = point? {
+                let point = match geometry.pointer(id, x, y, window.width, window.height, button) {
+                    Err(error) if error.to_string() == "local_input_active" => {
+                        if (1..=3).contains(&button) && !pressed {
+                            input.release_button(button);
+                        }
+                        return Ok(());
+                    }
+                    Err(_) if button > 0 && !pressed => {
+                        input.release_all();
+                        return Ok(());
+                    }
+                    result => result?,
+                };
+                if let Some((px, py)) = point {
                     return input.pointer(px, py, button, pressed);
                 }
             }
@@ -1311,7 +1331,15 @@ mod geometry_tests {
             }
             Ok(self.handled)
         }
-        fn pointer(&self, _: u32, _: i32, _: i32, _: u32, _: u32) -> Result<Option<(i32, i32)>> {
+        fn pointer(
+            &self,
+            _: u32,
+            _: i32,
+            _: i32,
+            _: u32,
+            _: u32,
+            _: u8,
+        ) -> Result<Option<(i32, i32)>> {
             Ok(None)
         }
     }

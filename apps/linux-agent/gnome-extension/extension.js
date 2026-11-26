@@ -16,6 +16,26 @@ import {windowKind, preservesPopupFocus} from './windowPresentation.js';
 // No Eval, shell commands or desktop scaling. Leases
 // belong to the unique D-Bus sender, and die when that helper disconnects.
 const XML = `<node><interface name="io.paneferry.Windows1"><method name="Call"><arg type="s" direction="in"/><arg type="s" direction="out"/></method></interface></node>`;
+const bridgeVersion = 12;
+
+function discreteInput(request) {
+    switch (request.op) {
+    case 'pointer_target':
+    case 'locate_x11':
+    case 'scene_point':
+        return !!(request.button || request.focus);
+    case 'check_input':
+        return request.motion !== true;
+    case 'focus':
+    case 'commit_text':
+    case 'set_text':
+    case 'get_text':
+        return true;
+    default:
+        return null;
+    }
+}
+
 export default class PaneFerry extends Extension {
     enable() {
         this.leases = new Map();
@@ -123,7 +143,7 @@ export default class PaneFerry extends Extension {
         const monitor = global.display.get_monitor_geometry(w.get_monitor());
         const parent = w.get_transient_for();
         const app = Shell.WindowTracker.get_default().get_window_app(w);
-        return {bridge_version: 11, id: String(w.get_id()), window_id: w.get_stable_sequence(), pid: w.get_pid(),
+        return {bridge_version: bridgeVersion, id: String(w.get_id()), window_id: w.get_stable_sequence(), pid: w.get_pid(),
             window_kind: windowKind(w, Meta.WindowType), stack_order: order,
             app_id: app?.get_id() ?? '', name: app?.get_name() ?? w.get_wm_class() ?? '',
             title: Array.from(w.get_title() ?? '').slice(0, 256).join(''), native: w.get_client_type() === Meta.WindowClientType.WAYLAND,
@@ -158,6 +178,9 @@ export default class PaneFerry extends Extension {
         const kind = windowKind(w, Meta.WindowType);
         if (!['tooltip', 'passive', 'menu', 'popup'].includes(kind) &&
             !preservesPopupFocus(w, global.display.focus_window, scope, Meta.WindowType)) Main.activateWindow(w);
+    }
+    requireIdleInput(discrete) {
+        if (discrete !== null && this.localPointer.localActive(discrete)) throw new Error('local_input_active');
     }
     desktopPoint(w, r) {
         const frame = w.get_frame_rect();
@@ -253,14 +276,18 @@ export default class PaneFerry extends Extension {
                 }
                 else {
                     if (!this.windows().includes(lease.root)) throw new Error('window_unavailable');
-                    const ready = this.prepareOutput(lease);
-                    if (ready) await ready;
+                    const discrete = discreteInput(r);
+                    // A suppressed input must not reopen or move a private
+                    // output. Check again if setup yielded to local input.
+                    this.requireIdleInput(discrete);
+                    const ready = r.op === 'check_input' ? null : this.prepareOutput(lease);
+                    if (ready) { await ready; this.requireIdleInput(discrete); }
                     if (this.leases.get(r.token) !== lease) throw new Error('window_unavailable');
                     const scope = this.scope(lease.root, !!lease.canvas);
                     let w = r.xwindow ? scope.find(window => window.get_client_type() === Meta.WindowClientType.X11 && window.xwindow === r.xwindow)
                         : scope.find(window => window.get_stable_sequence() === r.window_id);
-                    if (lease.scene && r.op === 'commit_text') w = lease.scene.focus();
-                    if (r.op === 'scene') {
+                    if (r.op === 'check_input') result = {};
+                    else if (r.op === 'scene') {
                         if (!lease.scene) throw new Error('invalid_request');
                         result = lease.scene.info();
                     } else if (r.op === 'scene_point') {
@@ -268,9 +295,7 @@ export default class PaneFerry extends Extension {
                         result = lease.scene.point(r.x, r.y, r.width, r.height);
                     } else if (r.op === 'pointer_target') {
                         if (!w) throw new Error('window_unavailable');
-                        const monitor = lease.scene ? lease.output.manager.get_monitor_for_connector(lease.output.connector) : w.get_monitor();
-                        if (lease.onDesktop ? this.localPointer.localActive() : this.localPointer.blocksRemote(monitor)) result = {blocked: true};
-                        else if (lease.scene) {
+                        if (lease.scene) {
                             if (r.focus) lease.scene.focus();
                             result = lease.scene.point(r.x, r.y, r.width, r.height);
                         } else {
@@ -279,6 +304,7 @@ export default class PaneFerry extends Extension {
                         }
                     } else if (r.op === 'scope') result = global.display.sort_windows_by_stacking(scope).slice(0, 16).map((window, order) => this.describe(window, order));
                     else {
+                        if (lease.scene && r.op === 'commit_text') w = lease.scene.focus();
                         if (!w) throw new Error('window_unavailable');
                         if (r.op === 'resize' || r.op === 'resize_x11') {
                             if (lease.scene) throw new Error('resolution_limited');
@@ -368,8 +394,11 @@ export default class PaneFerry extends Extension {
                         else if (r.op === 'close') { w.delete(global.get_current_time()); result = {}; }
                         else if (r.op === 'commit_text') {
                             if (typeof r.text !== 'string' || !r.text || new TextEncoder().encode(r.text).length > 8192 || r.text.includes('\0')) throw new Error('invalid_text');
-                            const method = await this.textInput.commit(w, r.text, () => this.leases.get(r.token) === lease &&
-                                !Main.sessionMode.isLocked && this.scope(lease.root, !!lease.canvas).includes(w));
+                            const method = await this.textInput.commit(w, r.text, () => {
+                                this.requireIdleInput(true);
+                                return this.leases.get(r.token) === lease && !Main.sessionMode.isLocked &&
+                                    this.scope(lease.root, !!lease.canvas).includes(w);
+                            });
                             result = {method};
                         } else if (r.op === 'set_text') {
                             result = this.setClipboardText(r.text);
@@ -381,7 +410,7 @@ export default class PaneFerry extends Extension {
             }
             invocation.return_value(new GLib.Variant('(s)', [JSON.stringify({result})]));
         } catch (error) {
-            const allowed = ['desktop_locked', 'desktop_application_unavailable', 'window_unavailable', 'session_controlled', 'session_limit', 'invalid_request', 'invalid_dimensions', 'invalid_text', 'clipboard_copy_failed', 'resolution_limited', 'wayland_text_unavailable'];
+            const allowed = ['desktop_locked', 'desktop_application_unavailable', 'window_unavailable', 'session_controlled', 'session_limit', 'invalid_request', 'invalid_dimensions', 'invalid_text', 'clipboard_copy_failed', 'resolution_limited', 'wayland_text_unavailable', 'local_input_active'];
             if (!allowed.includes(error.message)) console.error(`PaneFerry compositor API: ${error.message}
 ${error.stack}`);
             invocation.return_value(new GLib.Variant('(s)', [JSON.stringify({error: allowed.includes(error.message) ? error.message : 'wayland_bridge_failed'})]));

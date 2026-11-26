@@ -12,6 +12,7 @@ const touchpad = device(types.TOUCHPAD_DEVICE, '/dev/input/event2');
 const keyboard = device(types.KEYBOARD_DEVICE, '/dev/input/event3');
 const tablet = device(types.TABLET_DEVICE, '/dev/input/event4');
 const remote = device(types.POINTER_DEVICE);
+const remoteKeyboard = device(types.KEYBOARD_DEVICE);
 const compositor = device(types.POINTER_DEVICE);
 
 function signals() {
@@ -99,7 +100,7 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
         subscriptions: () => backend.count() + manager.count() + cursor.count(),
         layoutChanged: () => manager.emit('monitors-changed'),
         deviceChanged(input) {
-            if (input === remote) devices.add(input);
+            if (input === remote || input === remoteKeyboard) devices.add(input);
             backend.emit('last-device-changed', input);
         },
         move(x, y, state = 0) {
@@ -308,42 +309,46 @@ function fixture({existingRemote = false, constrainWarp = false} = {}) {
 }
 {
     const f = fixture({existingRemote: true});
-    const unwatch = f.watch('Meta-0');
-    assert.equal(f.pointer.blocksRemote(2), false, 'opening a session does not delay remote-only input');
+    f.watch('Meta-0');
+    assert.equal(f.pointer.localActive(true), false, 'opening a session does not delay remote-only input');
     f.deviceChanged(remote);
     f.resetIdle();
-    assert.equal(f.pointer.blocksRemote(2), false, 'remote input does not reserve the cursor');
+    assert.equal(f.pointer.localActive(true), false, 'remote input does not reserve the desktop');
     f.move(275, 80);
     f.deviceChanged(mouse);
-    assert.equal(f.pointer.blocksRemote(2), true, 'local movement reserves the cursor before it is back on the desktop');
+    assert.equal(f.pointer.localActive(), true, 'local movement reserves the cursor before it is back on the desktop');
     f.flush();
     assert.deepEqual(f.warps, [[-33, 50]]);
     for (let i = 0; i < 10; i++) {
         f.advance(100);
         f.move(50 + i, 65);
-        assert.equal(f.pointer.blocksRemote(2), true, 'continued input on the same local device keeps priority');
-        assert.equal(f.pointer.blocksRemote(1), false, 'physical desktops remain available');
+        f.resetIdle();
+        assert.equal(f.pointer.localActive(), true, 'continued input on the same local device keeps priority');
     }
     f.advance(300);
-    assert.equal(f.pointer.blocksRemote(2), false, 'the next remote request can run immediately after local input pauses');
+    assert.equal(f.pointer.localActive(), false, 'remote motion resumes after the short idle period');
+    assert.equal(f.pointer.localActive(true), true, 'focus still yields during a short pause');
     f.resetIdle();
-    assert.equal(f.pointer.blocksRemote(2), true, 'stationary activity on the local pointer device also reserves the cursor');
+    assert.equal(f.pointer.localActive(), true, 'stationary activity on the local pointer device also reserves the cursor');
     f.move(59, 65, heldButton);
-    f.advance(1000);
-    assert.equal(f.pointer.blocksRemote(2), true, 'a stationary local drag retains priority');
-    f.releaseButton();
-    assert.equal(f.pointer.blocksRemote(2), false);
     f.deviceChanged(keyboard);
+    f.advance(1000);
+    assert.equal(f.pointer.localActive(true), true, 'a stationary local drag retains priority during keyboard use');
+    f.releaseButton();
+    assert.equal(f.pointer.localActive(true), false);
+}
+{
+    const f = fixture();
+    f.deviceChanged(keyboard);
+    assert.equal(f.pointer.localActive(), true, 'physical keyboard activity shields the pointer on the original desktop');
+    f.advance(900);
     f.resetIdle();
-    assert.equal(f.pointer.blocksRemote(2), false, 'keyboard-only activity does not block the pointer');
-    f.deviceChanged(touchpad);
-    f.connectors.set('DP-3', 2);
-    f.layoutChanged();
-    assert.equal(f.pointer.blocksRemote(2), false, 'a mirrored output is visible on the desktop');
-    f.connectors.delete('DP-3');
-    f.layoutChanged();
-    assert.equal(f.pointer.blocksRemote(2), true);
-    unwatch();
-    assert.equal(f.pointer.blocksRemote(2), false, 'releasing the lease clears its output reservation');
+    assert.equal(f.pointer.localActive(true), true);
+    f.deviceChanged(remoteKeyboard);
+    f.advance(200);
+    assert.equal(f.pointer.localActive(true), true, 'releasing a virtual key does not end local priority');
+    f.advance(800);
+    f.resetIdle();
+    assert.equal(f.pointer.localActive(true), false, 'virtual input does not extend local priority');
 }
 console.log('PASS: pointer handoff, edge clamp, local priority, remote motion, button release and teardown');

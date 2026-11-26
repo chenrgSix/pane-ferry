@@ -4,7 +4,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const buttons = Clutter.ModifierType.BUTTON1_MASK | Clutter.ModifierType.BUTTON2_MASK |
     Clutter.ModifierType.BUTTON3_MASK | Clutter.ModifierType.BUTTON4_MASK | Clutter.ModifierType.BUTTON5_MASK;
-const localPriorityMs = 300;
+const motionPriorityMs = 300;
+const actionPriorityMs = 1000;
 
 function contains(area, {x, y}) {
     return x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
@@ -42,7 +43,7 @@ export class LocalPointer {
         this.positionSignal = 0;
         this.returnSource = 0;
         this.lastPointerLocal = null;
-        this.lastDeviceLocalPointer = false;
+        this.lastDeviceLocal = false;
         this.lastLocalInput = -Infinity;
         this.returnToSaved = false;
         this.lastDesktopPosition = null;
@@ -75,10 +76,11 @@ export class LocalPointer {
         const node = device?.get_device_node();
         // Mutter's internal pointer (including our warp) is absent from the
         // seat's device list. EIS devices are registered on the seat.
-        if (device && !node && !this.seat.list_devices().includes(device)) return;
-        this.lastDeviceLocalPointer = !!node && drivesPointer(device);
-        if (this.lastDeviceLocalPointer) {
-            this.lastLocalInput = GLib.get_monotonic_time();
+        if (!device || (!node && !this.seat.list_devices().includes(device))) return;
+        this.lastDeviceLocal = !!node;
+        if (node) this.lastLocalInput = GLib.get_monotonic_time();
+        if (!drivesPointer(device)) return;
+        if (node) {
             const reclaim = !this.lastPointerLocal;
             this.lastPointerLocal = true;
             if (this.layoutSignal) {
@@ -86,7 +88,7 @@ export class LocalPointer {
                 this.positionChanged(reclaim);
             }
         } else {
-            if (!node) this.lastPointerLocal = false;
+            this.lastPointerLocal = false;
             // A release from EIS changes the input source without moving the
             // pointer. Let an explicit local reclaim finish after that release.
             this.stopWatchingPosition(this.returnToSaved);
@@ -123,9 +125,6 @@ export class LocalPointer {
     positionChanged(reclaim = false) {
         const [point] = this.cursor.get_pointer();
         if (this.desktopAreas.some(area => contains(area, point))) {
-            const previous = this.lastDesktopPosition;
-            if (this.lastPointerLocal && previous && (point.x !== previous.x || point.y !== previous.y))
-                this.lastLocalInput = GLib.get_monotonic_time();
             this.lastDesktopPosition = point;
             this.lastWarpFrom = null;
             this.cancelReturn();
@@ -178,18 +177,18 @@ export class LocalPointer {
             this.privateAreas.some(area => contains(area, point));
     }
 
-    blocksRemote(monitor) {
-        return this.privateMonitors.has(monitor) && this.localActive();
-    }
-
-    localActive() {
-        if (GLib.get_monotonic_time() - this.lastLocalInput < localPriorityMs * 1000) return true;
+    localActive(discrete = false) {
+        const priorityMs = discrete ? actionPriorityMs : motionPriorityMs;
+        const now = GLib.get_monotonic_time();
         // Consecutive events from one device do not emit last-device-changed.
-        // The idle monitor also covers a stationary wheel or touchpad scroll.
-        if (this.lastDeviceLocalPointer) {
+        // Remember recent physical input even if an EIS release changes the
+        // last device before the next request.
+        if (this.lastDeviceLocal) {
             const idle = this.idleMonitor.get_idletime();
-            if (idle >= 0 && idle < localPriorityMs) return true;
+            if (idle >= 0 && idle < priorityMs)
+                this.lastLocalInput = Math.max(this.lastLocalInput, now - idle * 1000);
         }
+        if (now - this.lastLocalInput < priorityMs * 1000) return true;
         if (!this.lastPointerLocal) return false;
         const [point, modifiers] = this.cursor.get_pointer();
         return !!(modifiers & buttons) &&

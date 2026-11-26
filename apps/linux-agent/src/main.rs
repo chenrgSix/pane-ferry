@@ -1624,6 +1624,18 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
                 | Request::Text { window_id, .. } => Some(*window_id),
                 _ => None,
             };
+            let clipboard_failure = match &req {
+                Request::Copy { .. } | Request::CopyBundle { cut: false, .. } => {
+                    Some("clipboard_copy_failed")
+                }
+                Request::Cut { .. } | Request::CopyBundle { cut: true, .. } => {
+                    Some("clipboard_cut_failed")
+                }
+                Request::Paste { .. } | Request::PasteBundle { .. } => {
+                    Some("controller_text_failed")
+                }
+                _ => None,
+            };
             let result: Result<()> = (|| {
                 match req {
                     Request::AudioSubscribe {} => {
@@ -2039,20 +2051,25 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
                 Ok(())
             })();
             if let Err(e) = result {
-                if e.to_string() == "detach" {
-                    break;
-                };
-                let sid = lease
-                    .as_ref()
-                    .map(|l| l.0.lock().unwrap().id.clone())
-                    .unwrap_or_default();
                 let message = e.to_string();
-                let code = request_error::code(&message);
-                send(
-                    &mut out,
-                    json!({"type":"error","code":code,"message":message,"window_id":request_window}),
-                    &sid,
-                )?;
+                let code = match message.as_str() {
+                    "detach" => break,
+                    // Like skipped pointer motion, contending input is dropped.
+                    // Clipboard requests still need to complete the client's job.
+                    "local_input_active" => clipboard_failure,
+                    _ => Some(request_error::code(&message)),
+                };
+                if let Some(code) = code {
+                    let sid = lease
+                        .as_ref()
+                        .map(|l| l.0.lock().unwrap().id.clone())
+                        .unwrap_or_default();
+                    send(
+                        &mut out,
+                        json!({"type":"error","code":code,"message":message,"window_id":request_window}),
+                        &sid,
+                    )?;
+                }
             }
         }
         // Preparing capture pixels is asynchronous and nonblocking. Feed raw

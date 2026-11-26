@@ -18,7 +18,9 @@ function fixture(native = false) {
         get_client_content_rect: () => ({x: 0, y: 0, width: 800, height: 600}),
         stage_to_protocol_rect: rect => rect,
         get_work_area_current_monitor: () => ({x: 0, y: 0, width: 1920, height: 1080})};
-    const main = {sessionMode: {isLocked: false, currentMode: 'user'}, activateWindow(w) { activations.push(w); }};
+    const main = {sessionMode: {isLocked: false, currentMode: 'user'}, activateWindow(w) {
+        activations.push(w); display.focus_window = w;
+    }};
     const activations = [], windows = [root];
     const stage = {get_actor_at_pos: () => ({meta_window: root})};
     const display = {focus_window: null, sort_windows_by_stacking: value => value};
@@ -26,10 +28,11 @@ function fixture(native = false) {
         Extension: class {}, Gio: {}, GLib: {get_monotonic_time: () => ++now, uuid_string_random: () => `token-${++now}`,
             Variant: class { constructor(_signature, value) { this.value = value; } }},
         Meta: {WindowClientType: {WAYLAND: 1, X11: 2}, WindowType: types},
-        Clutter: {PickMode: {REACTIVE: 1}},
+        Clutter: {PickMode: {REACTIVE: 1}}, TextEncoder,
         Main: main, global: {get_window_actors: () => windows.map(meta_window => ({meta_window})), display, stage}, windowKind, preservesPopupFocus, console,
     });
     const bridge = new ShellBridge();
+    bridge.localPointer = {localActive: () => false};
     bridge.describe = w => ({window_id: w.get_stable_sequence()});
     const lease = {owner: ':test', root, output: native ? {} : null, lastUse: 0};
     bridge.leases = new Map([['token', lease]]);
@@ -133,24 +136,24 @@ for (const scene of [false, true]) {
     const f = fixture(true);
     let guarded = true;
     let located = 0;
-    f.bridge.localPointer = {blocksRemote(monitor) { assert.equal(monitor, 1); return guarded; }};
+    f.bridge.localPointer = {localActive(discrete) { assert.equal(discrete, true); return guarded; }};
     if (scene) {
         f.lease.output = {connector: 'Meta-0', manager: {get_monitor_for_connector: () => 1}};
         f.lease.scene = {focus: () => f.activations.push(f.root), point: () => { located++; return {x: 20, y: 30}; }};
     }
     const pointer = {x: 20, y: 30, width: 800, height: 600, focus: true};
     let c = f.call('pointer_target', pointer);
-    assert.deepEqual(c.replies, [{result: {blocked: true}}]);
+    assert.deepEqual(c.replies, [{error: 'local_input_active'}]);
     await c.promise;
     assert.equal(f.activations.length, 0);
     assert.equal(located, 0);
     c = f.call('pointer_target', pointer, ':foreign');
     assert.equal(c.replies[0].error, 'window_unavailable');
     await c.promise;
+    guarded = false;
     c = f.call('pointer_target', {...pointer, window_id: 1234});
     assert.equal(c.replies[0].error, 'window_unavailable');
     await c.promise;
-    guarded = false;
     c = f.call('pointer_target', pointer);
     assert.deepEqual(c.replies, [{result: scene ? {x: 20, y: 30} : {window_id: 7}}]);
     await c.promise;
@@ -178,7 +181,64 @@ console.log('PASS: pointer priority and scoped geometry share a synchronous call
     f.stage.get_actor_at_pos = () => ({meta_window: foreign});
     assert.deepEqual(f.call('pointer_target', point).replies, [{result: {blocked: true}}]);
     localActive = true;
-    assert.deepEqual(f.call('pointer_target', {...point, focus: true}).replies, [{result: {blocked: true}}]);
+    assert.deepEqual(f.call('pointer_target', {...point, focus: true}).replies, [{error: 'local_input_active'}]);
     assert.equal(f.activations.length, 0);
 }
 console.log('PASS: ordinary Wayland stays on its monitor; covered coordinates and an active local pointer block injection');
+
+for (const native of [true, false]) {
+    const f = fixture(native);
+    f.lease.onDesktop = native;
+    f.display.focus_window = {...f.root, get_stable_sequence: () => 99};
+    let localActive = true;
+    f.bridge.localPointer.localActive = discrete => discrete && localActive;
+    f.bridge.setClipboardText = () => assert.fail('a blocked paste must leave the clipboard alone');
+    f.bridge.textInput = {commit: () => assert.fail('blocked text must not reach the input method')};
+    const point = {x: 12, y: 34, width: 800, height: 600};
+    for (const [op, extra] of [['focus', {}], ['commit_text', {text: '远端输入'}], ['set_text', {text: '粘贴'}],
+        ['check_input', {}], [native ? 'pointer_target' : 'locate_x11', {...point, button: 1}]]) {
+        const c = f.call(op, extra);
+        assert.deepEqual(c.replies, [{error: 'local_input_active'}]);
+        await c.promise;
+    }
+    assert.equal(f.display.focus_window.get_stable_sequence(), 99);
+    assert.deepEqual(f.activations, []);
+    assert.ok(f.call('scope').replies[0].result);
+    // Motion uses the short priority interval. An action requires more idle time.
+    assert.deepEqual(f.call(native ? 'pointer_target' : 'locate_x11', point).replies,
+        [{result: native ? {point: {x: 12, y: 34}} : {x: 12, y: 34}}]);
+    localActive = false;
+    assert.deepEqual(f.call('focus').replies, [{result: {}}]);
+    assert.equal(f.display.focus_window, f.root);
+}
+
+{
+    const f = fixture(true);
+    let localActive = false;
+    f.bridge.localPointer.localActive = () => localActive;
+    f.bridge.textInput = {async commit(_window, _text, valid) {
+        await Promise.resolve();
+        valid();
+        assert.fail('text must recheck local input after waiting for the stage');
+    }};
+    const c = f.call('commit_text', {text: '远端输入'});
+    localActive = true;
+    await c.promise;
+    assert.deepEqual(c.replies, [{error: 'local_input_active'}]);
+}
+
+{
+    const f = fixture(true);
+    let localActive = false;
+    let ready;
+    f.bridge.localPointer.localActive = () => localActive;
+    f.lease.opening = new Promise(resolve => { ready = resolve; });
+    const c = f.call('focus');
+    assert.deepEqual(c.replies, []);
+    localActive = true;
+    ready();
+    await c.promise;
+    assert.deepEqual(c.replies, [{error: 'local_input_active'}]);
+    assert.deepEqual(f.activations, []);
+}
+console.log('PASS: local input protects focus, clicks and clipboard in both app paths; priority is checked again after async setup');

@@ -87,7 +87,7 @@ impl Backend {
         let target_pid = self.application_pid(window)?;
         let bridge_pid = self.clipboard_bridge_pid();
         self.release_all();
-        self.focus_for_input(window)?;
+        self.focus_for_clipboard(window)?;
         let owner = self.conn.generate_id()?;
         self.conn
             .create_window(
@@ -172,7 +172,7 @@ impl Backend {
                 bail!("clipboard cut preflight timed out")
             }
             self.known(t.window_id)?;
-            self.focus_for_input(t.window_id)?;
+            self.focus_for_clipboard(t.window_id)?;
             self.prepare_copy_owner(t.owner)?;
             t.requested = false;
             t.owner_deadline = Instant::now() + Duration::from_secs(3);

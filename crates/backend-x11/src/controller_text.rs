@@ -185,7 +185,7 @@ impl Backend {
         self.release_all();
         // Preserve Firefox/GTK's focused child. Re-focusing its toplevel can
         // cancel the active editor (including an in-progress address edit).
-        self.focus_for_input(window_id)?;
+        self.focus_for_clipboard(window_id)?;
         let owner = self.conn.generate_id()?;
         self.conn
             .create_window(
