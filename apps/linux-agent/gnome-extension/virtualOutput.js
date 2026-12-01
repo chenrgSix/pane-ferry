@@ -61,16 +61,16 @@ export class VirtualOutput {
         return root;
     }
 
-    open(scale = 2) {
+    open(scale = 2, beforeMove) {
         // Serialize output discovery: two controllers must not claim each
         // other's connector while their asynchronous D-Bus calls overlap.
         if (this.opening) return this.opening;
-        this.opening = provisioning.then(() => this.create(scale));
+        this.opening = provisioning.then(() => this.create(scale, beforeMove));
         provisioning = this.opening.catch(() => {});
         return this.opening;
     }
 
-    async create(scale) {
+    async create(scale, beforeMove) {
         try {
             if (![1, 2].includes(scale)) throw new Error('invalid_dimensions');
             this.requireRoot();
@@ -102,7 +102,9 @@ export class VirtualOutput {
                     const index = this.manager.get_monitor_for_connector(connector);
                     if (index >= 0) {
                         this.connector = connector;
+                        beforeMove?.();
                         this.unwatchPointer = this.localPointer.watchOutput(added[0]);
+                        this.moved = true;
                         if (this.requireRoot().is_fullscreen()) this.requireRoot().unmake_fullscreen();
                         this.requireRoot().unmaximize();
                         this.requireRoot().move_to_monitor(index);
@@ -161,7 +163,7 @@ export class VirtualOutput {
             const index = this.originalConnector ? this.manager.get_monitor_for_connector(this.originalConnector) : -1;
             // move_to_monitor dereferences the current native monitor in
             // Mutter. A try/catch cannot catch its SIGSEGV on an unmanaged root.
-            if (index >= 0 && connector && this.liveRoot()) {
+            if (index >= 0 && this.moved && this.liveRoot()) {
                 this.liveRoot().move_to_monitor(index);
                 const r = this.original;
                 this.liveRoot()?.move_resize_frame(true, r.x, r.y, r.width, r.height);

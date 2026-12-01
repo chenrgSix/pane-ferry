@@ -711,6 +711,11 @@ impl WindowBackend for Backend {
             }
         };
         let scope = match scope {
+            Err(error) if error.to_string() == "local_input_active" => {
+                // Keep the last complete geometry and frame until the bridge can
+                // move the oversized window without interrupting local input.
+                return Ok(self.windows.values().cloned().collect());
+            }
             Err(error) if error.to_string() == "unknown window" => {
                 // Distinguish a destroyed root from an extension lease lost
                 // while locked. This recovery query is never on the steady

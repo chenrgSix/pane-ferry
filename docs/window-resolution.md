@@ -44,7 +44,7 @@ Firefox 接管只使用合成器识别的原 PID / 窗口，不创建或复制�
 
 `paneferry@local` 扩展提供窗口列表、目标租约和尺寸操作。租约限定本地 D-Bus owner、原窗口 ID/PID、明确 transient 链；列表只读取元数据。关闭连接或锁屏不结束原应用；其他设备和其他主窗口不能借此扩大控制范围。
 
-- **原生 Wayland**：Mutter RecordWindow 提供 PipeWire 流。GNOME 50 的窗口流采用显示器大小的缓冲区，实际区域由 crop 元数据描述。GStreamer 直接提取原始 BGRx 区域并去除阴影，不先做 videoconvert 丢掉 crop，也不通过缩放制造目标像素。普通 1× 接管先在原屏幕采集，放大超出原屏幕可采集范围时切换到专用虚拟输出。请求再超出该输出的完整采集范围时返回 `resolution_limited`。
+- **原生 Wayland**：Mutter RecordWindow 提供 PipeWire 流。GNOME 50 的窗口流采用显示器大小的缓冲区，实际区域由 crop 元数据描述。GStreamer 直接提取原始 BGRx 区域并去除阴影，不先做 videoconvert 丢掉 crop，也不通过缩放制造目标像素。普通 1× 接管先在原屏幕采集。远端请求或 Ubuntu 本机调整把主窗口放大到原屏幕采集范围以外时，切换到专用虚拟输出并重建该窗口流，重连也会检查当前尺寸。如果本机用户正操作该前台窗口，自动切换等本机输入空闲后再进行。可用输出仍无法完整采集时返回 `resolution_limited`。
 - **Xwayland**：保留 XComposite 像素采集，用合成器 `move_resize_frame(true, …)` 处理明确的用户尺寸请求，区分客户区、装饰和合成器坐标。窗口可比原显示器更大；输入先校验实际客户区尺寸，仅移动被选窗口，使对应点处于可输入范围。该移动会体现在 Ubuntu 本机桌面。
 - **输入和剪贴板**：键鼠仍须系统 RemoteDesktop Portal 授权。原生 Wayland 当前只有文本复制/粘贴，剪切在删除前拒绝，图片/文件剪贴板明确不支持。实际 Firefox 已验证指针、选中地址栏、整段文本粘贴及回车导航；连续输入和完整剪贴板往返仍有未验收项，见文末。
 

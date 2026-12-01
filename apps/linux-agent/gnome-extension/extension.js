@@ -16,7 +16,16 @@ import {windowKind, preservesPopupFocus} from './windowPresentation.js';
 // No Eval, shell commands or desktop scaling. Leases
 // belong to the unique D-Bus sender, and die when that helper disconnects.
 const XML = `<node><interface name="io.paneferry.Windows1"><method name="Call"><arg type="s" direction="in"/><arg type="s" direction="out"/></method></interface></node>`;
-const bridgeVersion = 12;
+const bridgeVersion = 13;
+
+function exceedsCapture(info, width = info.width, height = info.height) {
+    return width > info.max_width || height > info.max_height;
+}
+
+function validSize(width, height) {
+    return [width, height].every(value => Number.isInteger(value) && value >= 1 && value <= 4096) &&
+        width * height <= 8000000;
+}
 
 function discreteInput(request) {
     switch (request.op) {
@@ -100,23 +109,24 @@ export default class PaneFerry extends Extension {
             (lease.output && !lease.opening && !lease.suspending)) return null;
         return this.ensureOutput(lease);
     }
-    async ensureOutput(lease) {
+    async ensureOutput(lease, beforeMove) {
         lease.lastUse = GLib.get_monotonic_time();
         if (!lease.canvas && lease.root.get_client_type() !== Meta.WindowClientType.WAYLAND) return;
         if (lease.suspending) { await lease.suspending; lease.suspending = null; }
         if (lease.cancelled) throw new Error('window_unavailable');
         if (lease.opening) { await lease.opening; return; }
         if (lease.output) return;
-        if ([...this.leases.values()].filter(l => l.output).length >= 4) throw new Error('session_limit');
-        for (const other of this.leases.values()) {
-            if (other !== lease && other.output?.contains(lease.root)) {
-                other.output.rehome(lease.root);
-                await delay(25);
-            }
-        }
-        lease.output = new VirtualOutput(lease.root, lease.canvas, this.localPointer);
+        if ([...this.leases.values()].filter(l => l.output || l.opening).length >= 4) throw new Error('session_limit');
         lease.opening = (async () => {
-            await lease.output.open(lease.scale);
+            for (const other of this.leases.values()) {
+                if (other !== lease && other.output?.contains(lease.root)) {
+                    other.output.rehome(lease.root);
+                    await delay(25);
+                }
+            }
+            if (lease.cancelled) throw new Error('window_unavailable');
+            lease.output = new VirtualOutput(lease.root, lease.canvas, this.localPointer);
+            await lease.output.open(lease.scale, beforeMove);
             if (lease.cancelled) throw new Error('window_unavailable');
             if (lease.canvas) {
                 lease.scene = new ApplicationScene(lease.output, () => this.scope(lease.root, true));
@@ -131,6 +141,23 @@ export default class PaneFerry extends Extension {
             lease.scene = null; lease.output = null; throw error;
         }
         finally { lease.opening = null; lease.lastUse = GLib.get_monotonic_time(); }
+    }
+    async promoteOutput(lease, limits, width, height, beforeMove) {
+        const {scale} = limits;
+        if (![1, 2].includes(scale) ||
+            (width + limits.buffer_width - limits.width) * scale > applicationOutputSize[0] ||
+            (height + limits.buffer_height - limits.height) * scale > applicationOutputSize[1])
+            throw new Error('resolution_limited');
+        // Keep one larger output for this lease across resize and reconnect.
+        const previousScale = lease.scale;
+        lease.onDesktop = false;
+        lease.scale = scale;
+        try { await this.ensureOutput(lease, beforeMove); }
+        catch (error) {
+            lease.onDesktop = true;
+            lease.scale = previousScale;
+            throw error;
+        }
     }
     windows() {
         return global.get_window_actors().map(actor => actor.meta_window)
@@ -245,7 +272,7 @@ export default class PaneFerry extends Extension {
                 const scale = r.scale ?? 2;
                 const window = r.in_place === true && scale === 1 && !r.scene &&
                     root.get_client_type() === Meta.WindowClientType.WAYLAND ? this.describe(root) : null;
-                const onDesktop = !!window && window.width <= window.max_width && window.height <= window.max_height;
+                const onDesktop = !!window && !exceedsCapture(window);
                 const lease = {owner, root, output: null, scale, canvas: r.scene ?? null, onDesktop};
                 this.leases.set(token, lease);
                 lease.unmanaged = root.connect('unmanaged', () => this.release(token));
@@ -302,32 +329,44 @@ export default class PaneFerry extends Extension {
                             if (r.focus) this.focusWindow(w, scope);
                             result = lease.onDesktop ? this.desktopPoint(w, r) : this.describe(w);
                         }
-                    } else if (r.op === 'scope') result = global.display.sort_windows_by_stacking(scope).slice(0, 16).map((window, order) => this.describe(window, order));
+                    } else if (r.op === 'scope') {
+                        const describeScope = windows => global.display.sort_windows_by_stacking(windows)
+                            .slice(0, 16).map((window, order) => this.describe(window, order));
+                        result = describeScope(scope);
+                        if (lease.onDesktop && r.capture_lookup !== true) {
+                            const rootId = lease.root.get_stable_sequence();
+                            const root = result.find(info => info.window_id === rootId);
+                            if (root && exceedsCapture(root)) {
+                                if (!validSize(root.width * root.scale, root.height * root.scale))
+                                    throw new Error('resolution_limited');
+                                // Ubuntu may resize the original window while detached or
+                                // move it to a smaller monitor. Rebuild capture on a fitting
+                                // output once local input in this window has gone idle.
+                                const requireIdleFocus = () => {
+                                    if (this.scope(lease.root).includes(global.display.focus_window)) this.requireIdleInput(true);
+                                };
+                                requireIdleFocus();
+                                await this.promoteOutput(lease, root, root.width, root.height, requireIdleFocus);
+                                if (this.leases.get(r.token) !== lease) throw new Error('window_unavailable');
+                                result = describeScope(this.scope(lease.root));
+                            }
+                        }
+                    }
                     else {
                         if (lease.scene && r.op === 'commit_text') w = lease.scene.focus();
                         if (!w) throw new Error('window_unavailable');
                         if (r.op === 'resize' || r.op === 'resize_x11') {
                             if (lease.scene) throw new Error('resolution_limited');
-                            if (!Number.isInteger(r.width) || !Number.isInteger(r.height) || r.width < 1 || r.height < 1 || r.width > 4096 || r.height > 4096 || r.width * r.height > 8000000) throw new Error('invalid_dimensions');
+                            if (!validSize(r.width, r.height)) throw new Error('invalid_dimensions');
                             if (w.get_client_type() === Meta.WindowClientType.WAYLAND) {
                                 let limits = this.describe(w);
-                                if (lease.onDesktop && (r.width > limits.max_width || r.height > limits.max_height)) {
-                                    const scale = limits.scale;
-                                    if (![1, 2].includes(scale) ||
-                                        (r.width + limits.buffer_width - limits.width) * scale > applicationOutputSize[0] ||
-                                        (r.height + limits.buffer_height - limits.height) * scale > applicationOutputSize[1])
-                                        throw new Error('resolution_limited');
-                                    // Keep the larger output for this lease to avoid
-                                    // moving the window back and forth during a drag.
-                                    lease.onDesktop = false;
-                                    lease.scale = scale;
-                                    try { await this.ensureOutput(lease); }
-                                    catch (error) { lease.onDesktop = true; throw error; }
+                                if (lease.onDesktop && exceedsCapture(limits, r.width, r.height)) {
+                                    await this.promoteOutput(lease, limits, r.width, r.height);
                                     if (this.leases.get(r.token) !== lease || !this.scope(lease.root).includes(w))
                                         throw new Error('window_unavailable');
                                     limits = this.describe(w);
                                 }
-                                if (r.width > limits.max_width || r.height > limits.max_height) throw new Error('resolution_limited');
+                                if (exceedsCapture(limits, r.width, r.height)) throw new Error('resolution_limited');
                             }
                             if (w.is_fullscreen()) w.unmake_fullscreen();
                             w.unmaximize();

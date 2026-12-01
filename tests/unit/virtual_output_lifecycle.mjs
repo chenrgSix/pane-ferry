@@ -137,4 +137,12 @@ await test('failed acquisition still stops the cast session and disconnects obse
     await output.close();
     assert.equal(f.requests.filter(x => x === 'Stop').length, 1); f.assertClean();
 });
+await test('activity at placement time stops the new output without changing original geometry', async () => {
+    const f = fixture(), output = f.output();
+    await assert.rejects(output.open(1, () => { throw new Error('local_input_active'); }), /local_input_active/);
+    await output.close();
+    assert.deepEqual(f.moves, []);
+    assert.equal(f.requests.filter(x => x === 'Stop').length, 1);
+    f.assertClean();
+});
 console.log(`PASS: ${passed} virtual output lifecycle cases`);

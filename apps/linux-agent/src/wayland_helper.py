@@ -63,7 +63,8 @@ def main():
                     if token: raise ValueError('invalid_request')
                     result = bridge(request); token = result['token']
                 elif op == 'capture':
-                    window = next((w for w in bridge({'op': 'scope', 'token': token}) if w['window_id'] == request['window_id']), None)
+                    window = next((w for w in bridge({'op': 'scope', 'token': token, 'capture_lookup': True})
+                                   if w['window_id'] == request['window_id']), None)
                     if not window: raise ValueError('window_unavailable')
                     key = window['window_id']
                     if key not in captures:

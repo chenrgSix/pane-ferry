@@ -29,7 +29,8 @@ function fixture(native = false) {
             Variant: class { constructor(_signature, value) { this.value = value; } }},
         Meta: {WindowClientType: {WAYLAND: 1, X11: 2}, WindowType: types},
         Clutter: {PickMode: {REACTIVE: 1}}, TextEncoder,
-        Main: main, global: {get_window_actors: () => windows.map(meta_window => ({meta_window})), display, stage}, windowKind, preservesPopupFocus, console,
+        Main: main, global: {get_window_actors: () => windows.map(meta_window => ({meta_window})), display, stage},
+        windowKind, preservesPopupFocus, applicationOutputSize: [4352, 2432], console,
     });
     const bridge = new ShellBridge();
     bridge.localPointer = {localActive: () => false};
@@ -185,6 +186,49 @@ console.log('PASS: pointer priority and scoped geometry share a synchronous call
     assert.equal(f.activations.length, 0);
 }
 console.log('PASS: ordinary Wayland stays on its monitor; covered coordinates and an active local pointer block injection');
+
+{
+    const f = fixture(true);
+    Object.assign(f.lease, {onDesktop: true, output: null, scale: 1});
+    f.display.focus_window = f.root;
+    f.bridge.localPointer.localActive = () => true;
+    let width = 800, maxWidth = 1548, openings = 0;
+    f.bridge.describe = () => ({window_id: 7, width, height: 760, buffer_width: width + 52,
+        buffer_height: 812, max_width: maxWidth, max_height: 848, scale: 1});
+    f.bridge.ensureOutput = async (lease, beforeMove) => {
+        openings++;
+        await Promise.resolve();
+        beforeMove();
+        lease.output = {};
+        maxWidth = 4300;
+    };
+    assert.equal(f.call('scope').replies[0].result[0].width, 800);
+    width = 1600;
+    assert.equal(f.call('scope', {capture_lookup: true}).replies[0].result[0].max_width, 1548);
+    assert.deepEqual(f.call('scope').replies, [{error: 'local_input_active'}]);
+    assert.equal(openings, 0);
+
+    // Local focus can change during asynchronous output setup.
+    const otherWindow = {...f.root};
+    f.display.focus_window = otherWindow;
+    const interrupted = f.call('scope');
+    f.display.focus_window = f.root;
+    await interrupted.promise;
+    assert.deepEqual(interrupted.replies, [{error: 'local_input_active'}]);
+    assert.equal(f.lease.onDesktop, true);
+
+    f.display.focus_window = otherWindow;
+    const promoted = f.call('scope');
+    assert.equal(promoted.replies.length, 0);
+    await promoted.promise;
+    assert.equal(f.lease.onDesktop, false);
+    assert.equal(promoted.replies[0].result[0].max_width, 4300);
+    assert.equal(f.call('scope').replies[0].result[0].width, 1600);
+    assert.equal(openings, 2);
+    assert.equal(f.display.focus_window, otherWindow);
+    assert.deepEqual(f.activations, []);
+}
+console.log('PASS: a reused Wayland lease recovers an oversized original without taking local focus');
 
 for (const native of [true, false]) {
     const f = fixture(native);
