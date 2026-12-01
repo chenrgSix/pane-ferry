@@ -63,10 +63,7 @@ export default class PaneFerry extends Extension {
                     }
                 }
                 if (lease.output && !lease.opening && now - lease.lastUse > 3000000) {
-                    const output = lease.output;
-                    lease.output = null;
-                    lease.suspending = lease.scene ? lease.scene.close() : output.close();
-                    lease.scene = null;
+                    this.suspendOutput(lease);
                 }
             }
             return GLib.SOURCE_CONTINUE;
@@ -99,20 +96,30 @@ export default class PaneFerry extends Extension {
         if (lease?.scene) lease.scene.close();
         else lease?.output?.close();
     }
+    suspendOutput(lease) {
+        const closing = lease.scene ? lease.scene.close() : lease.output.close();
+        lease.output = null;
+        lease.scene = null;
+        // The source is restored by close(). The next ordinary capture must
+        // decide again using its current monitor, geometry and local focus.
+        lease.onDesktop = lease.preferDesktop;
+        lease.suspending = closing.finally(() => { lease.suspending = null; });
+    }
     prepareOutput(lease) {
         lease.lastUse = GLib.get_monotonic_time();
         if (lease.cancelled) throw new Error('window_unavailable');
         // Awaiting even an already-resolved Promise yields to the shell's main
         // loop. Input and geometry queries need no such turn when this lease
         // has no Wayland output to provision, or its output is already ready.
-        if (lease.onDesktop || (!lease.canvas && lease.root.get_client_type() !== Meta.WindowClientType.WAYLAND) ||
+        if (lease.onDesktop) return lease.suspending ?? null;
+        if ((!lease.canvas && lease.root.get_client_type() !== Meta.WindowClientType.WAYLAND) ||
             (lease.output && !lease.opening && !lease.suspending)) return null;
         return this.ensureOutput(lease);
     }
     async ensureOutput(lease, beforeMove) {
         lease.lastUse = GLib.get_monotonic_time();
         if (!lease.canvas && lease.root.get_client_type() !== Meta.WindowClientType.WAYLAND) return;
-        if (lease.suspending) { await lease.suspending; lease.suspending = null; }
+        if (lease.suspending) await lease.suspending;
         if (lease.cancelled) throw new Error('window_unavailable');
         if (lease.opening) { await lease.opening; return; }
         if (lease.output) return;
@@ -148,7 +155,7 @@ export default class PaneFerry extends Extension {
             (width + limits.buffer_width - limits.width) * scale > applicationOutputSize[0] ||
             (height + limits.buffer_height - limits.height) * scale > applicationOutputSize[1])
             throw new Error('resolution_limited');
-        // Keep one larger output for this lease across resize and reconnect.
+        // Reuse this output until the lease goes idle and restores the source.
         const previousScale = lease.scale;
         lease.onDesktop = false;
         lease.scale = scale;
@@ -273,7 +280,7 @@ export default class PaneFerry extends Extension {
                 const window = r.in_place === true && scale === 1 && !r.scene &&
                     root.get_client_type() === Meta.WindowClientType.WAYLAND ? this.describe(root) : null;
                 const onDesktop = !!window && !exceedsCapture(window);
-                const lease = {owner, root, output: null, scale, canvas: r.scene ?? null, onDesktop};
+                const lease = {owner, root, output: null, scale, canvas: r.scene ?? null, preferDesktop: !!window, onDesktop};
                 this.leases.set(token, lease);
                 lease.unmanaged = root.connect('unmanaged', () => this.release(token));
                 try { const ready = this.prepareOutput(lease); if (ready) await ready; }

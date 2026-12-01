@@ -189,7 +189,7 @@ console.log('PASS: ordinary Wayland stays on its monitor; covered coordinates an
 
 {
     const f = fixture(true);
-    Object.assign(f.lease, {onDesktop: true, output: null, scale: 1});
+    Object.assign(f.lease, {preferDesktop: true, onDesktop: true, output: null, scale: 1});
     f.display.focus_window = f.root;
     f.bridge.localPointer.localActive = () => true;
     let width = 800, maxWidth = 1548, openings = 0;
@@ -199,7 +199,7 @@ console.log('PASS: ordinary Wayland stays on its monitor; covered coordinates an
         openings++;
         await Promise.resolve();
         beforeMove();
-        lease.output = {};
+        lease.output = {close: async () => { maxWidth = 1548; }};
         maxWidth = 4300;
     };
     assert.equal(f.call('scope').replies[0].result[0].width, 800);
@@ -227,6 +227,15 @@ console.log('PASS: ordinary Wayland stays on its monitor; covered coordinates an
     assert.equal(openings, 2);
     assert.equal(f.display.focus_window, otherWindow);
     assert.deepEqual(f.activations, []);
+
+    f.bridge.suspendOutput(f.lease);
+    await f.lease.suspending;
+    width = 720;
+    f.display.focus_window = f.root;
+    assert.equal(f.call('scope').replies[0].result[0].width, 720);
+    width = 1600;
+    assert.deepEqual(f.call('scope').replies, [{error: 'local_input_active'}]);
+    assert.equal(openings, 2, 'a restored source must be checked before another placement');
 }
 console.log('PASS: a reused Wayland lease recovers an oversized original without taking local focus');
 
