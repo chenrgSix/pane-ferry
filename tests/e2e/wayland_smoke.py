@@ -46,6 +46,8 @@ p.add_argument('--scroll-benchmark-output', type=Path, help='measure a synthetic
 p.add_argument('--x11-scroll-benchmark-output', type=Path, help='measure a test-owned XWayland scrolling window in this private compositor')
 p.add_argument('--window-tree-only', action='store_true', help='test generic dialogs, nested popups and short-lived capture in the private compositor')
 p.add_argument('--video-activity-only', action='store_true', help='test native video suspension and recovery in the private compositor')
+p.add_argument('--capture-recovery', choices=('reconnect', 'first-frame', 'slow-output', 'tall-window'),
+               help='test capture recovery on a private native Wayland window')
 p.add_argument('--read-only-discovery-only', action='store_true', help='test metadata queries after capture idle without changing source windows')
 p.add_argument('--extension-dir', type=Path, help='copy a compatible installed bridge into the isolated compositor')
 a = p.parse_args()
@@ -89,6 +91,7 @@ if not a.private_bus:
             *(['--window-lifecycle-only'] if a.window_lifecycle_only else []),
             *(['--window-tree-only'] if a.window_tree_only else []),
             *(['--video-activity-only'] if a.video_activity_only else []),
+            *(['--capture-recovery', a.capture_recovery] if a.capture_recovery else []),
             *(['--read-only-discovery-only'] if a.read_only_discovery_only else []),
             *(['--launch-modes-only'] if a.launch_modes_only else []),
             *(['--application-scene-only'] if a.application_scene_only else []),
@@ -187,6 +190,9 @@ try:
         (runtime/'pipewire-0').symlink_to(Path(os.environ['XDG_RUNTIME_DIR'])/'pipewire-0')
         ext=data/'gnome-shell/extensions/paneferry@local';ext.parent.mkdir(parents=True)
         shutil.copytree(a.extension_dir or root/'apps/linux-agent/gnome-extension',ext)
+        if a.capture_recovery:
+            from capture_recovery_test import install_fixture
+            install_fixture(ext)
         if a.desktop_only:
             # Private compositor only: move a virtual pointer over a known flat
             # background so decoded H264 can prove the cursor is embedded.
@@ -291,7 +297,8 @@ try:
         with (t/'fixture.log').open('w') as log:
             start(['Xvfb',f':{display}','-screen','0','1600x900x24','-nolisten','tcp','-auth',str(authority)],env,log)
             wait(lambda:Path(f'/tmp/.X11-unix/X{display}').exists())
-            shell=start(['gnome-shell','--headless','--wayland',*(['--no-x11'] if not a.with_xwayland else []),'--wayland-display',wayland,'--virtual-monitor',a.desktop_size if a.desktop_only else '1600x900'],env,log)
+            monitor = '1440x2560' if a.capture_recovery == 'tall-window' else a.desktop_size
+            shell=start(['gnome-shell','--headless','--wayland',*(['--no-x11'] if not a.with_xwayland else []),'--wayland-display',wayland,'--virtual-monitor',monitor if a.desktop_only or a.capture_recovery else '1600x900'],env,log)
             wait(lambda:(runtime/wayland).exists())
             if not a.launch_modes_only:
                 app=start(['/usr/bin/python3',str(fixture),str(state),'--delayed-paste', *(['--window-tree'] if a.window_tree_only or a.application_scene_only or a.desktop_only else [])],dict(env,GDK_BACKEND='wayland'),log)
@@ -317,6 +324,10 @@ try:
                 print((t/'fixture.log').read_text(errors='replace')[-10000:],file=sys.stderr)
                 raise
             try:
+                if a.capture_recovery:
+                    from capture_recovery_test import verify
+                    verify(a.capture_recovery, peer, sock, env, t, app, log, start, wait, Peer, Bridge, monitor_layout)
+                    raise SystemExit(0)
                 if a.launch_modes_only:
                     from launch_modes_test import verify
                     verify(peer, env, state, Bridge, monitor_layout)

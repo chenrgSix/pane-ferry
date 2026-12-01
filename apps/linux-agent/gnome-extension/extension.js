@@ -16,7 +16,7 @@ import {windowKind, preservesPopupFocus} from './windowPresentation.js';
 // No Eval, shell commands or desktop scaling. Leases
 // belong to the unique D-Bus sender, and die when that helper disconnects.
 const XML = `<node><interface name="io.paneferry.Windows1"><method name="Call"><arg type="s" direction="in"/><arg type="s" direction="out"/></method></interface></node>`;
-const bridgeVersion = 13;
+const bridgeVersion = 14;
 
 function exceedsCapture(info, width = info.width, height = info.height) {
     return width > info.max_width || height > info.max_height;
@@ -25,6 +25,14 @@ function exceedsCapture(info, width = info.width, height = info.height) {
 function validSize(width, height) {
     return [width, height].every(value => Number.isInteger(value) && value >= 1 && value <= 4096) &&
         width * height <= 8000000;
+}
+
+function requireOutputSize(limits, width, height) {
+    const {scale} = limits;
+    if (![1, 2].includes(scale) ||
+        (width + limits.buffer_width - limits.width) * scale > applicationOutputSize[0] ||
+        (height + limits.buffer_height - limits.height) * scale > applicationOutputSize[1])
+        throw new Error('resolution_limited');
 }
 
 function discreteInput(request) {
@@ -62,8 +70,9 @@ export default class PaneFerry extends Extension {
                         if (lease.output.contains(window) && !allowed.includes(window)) lease.output.rehome(window);
                     }
                 }
-                if (lease.output && !lease.opening && now - lease.lastUse > 3000000) {
-                    this.suspendOutput(lease);
+                if (!lease.opening && now - lease.lastUse > 3000000) {
+                    this.discardPrepared(lease);
+                    if (lease.output) this.suspendOutput(lease);
                 }
             }
             return GLib.SOURCE_CONTINUE;
@@ -91,7 +100,10 @@ export default class PaneFerry extends Extension {
     release(token) {
         const lease = this.leases.get(token);
         this.leases.delete(token);
-        if (lease) lease.cancelled = true;
+        if (lease) {
+            lease.cancelled = true;
+            this.discardPrepared(lease);
+        }
         if (lease?.unmanaged) lease.root.disconnect(lease.unmanaged);
         if (lease?.scene) lease.scene.close();
         else lease?.output?.close();
@@ -104,6 +116,40 @@ export default class PaneFerry extends Extension {
         // decide again using its current monitor, geometry and local focus.
         lease.onDesktop = lease.preferDesktop;
         lease.suspending = closing.finally(() => { lease.suspending = null; });
+    }
+    discardPrepared(lease) {
+        if (!lease.prepared) return;
+        lease.retiring = lease.prepared.output.close().finally(() => { lease.retiring = null; });
+        lease.prepared = null;
+    }
+    requireOutputSlot() {
+        if ([...this.leases.values()].filter(l => l.output || l.opening || l.prepared || l.suspending || l.retiring).length >= 4)
+            throw new Error('session_limit');
+    }
+    takePreparedOutput(lease, scale, resizeWindow) {
+        if (lease.prepared && lease.prepared.scale !== scale) this.discardPrepared(lease);
+        if (lease.retiring) throw new Error('capture_pending');
+        if (!lease.prepared) {
+            this.requireOutputSlot();
+            const output = new VirtualOutput(lease.root, null, this.localPointer);
+            const prepared = {output, scale};
+            lease.prepared = prepared;
+            // D-Bus provisioning can outlast the calling helper or controller.
+            // Completion only publishes readiness. A later live scope commits the move.
+            output.prepare(scale).then(() => { prepared.ready = true; }, error => { prepared.error = error; });
+        }
+        const prepared = lease.prepared;
+        if (resizeWindow) {
+            prepared.resizeWindow = resizeWindow;
+            prepared.lastResize = GLib.get_monotonic_time();
+        }
+        if (prepared.error) {
+            this.discardPrepared(lease);
+            throw prepared.error;
+        }
+        if (!prepared.ready) throw new Error('capture_pending');
+        lease.prepared = null;
+        return prepared.output;
     }
     prepareOutput(lease) {
         lease.lastUse = GLib.get_monotonic_time();
@@ -123,7 +169,7 @@ export default class PaneFerry extends Extension {
         if (lease.cancelled) throw new Error('window_unavailable');
         if (lease.opening) { await lease.opening; return; }
         if (lease.output) return;
-        if ([...this.leases.values()].filter(l => l.output || l.opening).length >= 4) throw new Error('session_limit');
+        this.requireOutputSlot();
         lease.opening = (async () => {
             for (const other of this.leases.values()) {
                 if (other !== lease && other.output?.contains(lease.root)) {
@@ -149,18 +195,24 @@ export default class PaneFerry extends Extension {
         }
         finally { lease.opening = null; lease.lastUse = GLib.get_monotonic_time(); }
     }
-    async promoteOutput(lease, limits, width, height, beforeMove) {
+    async promoteOutput(lease, limits, width, height, beforeMove, resizeWindow) {
         const {scale} = limits;
-        if (![1, 2].includes(scale) ||
-            (width + limits.buffer_width - limits.width) * scale > applicationOutputSize[0] ||
-            (height + limits.buffer_height - limits.height) * scale > applicationOutputSize[1])
-            throw new Error('resolution_limited');
+        requireOutputSize(limits, width, height);
+        const prepared = lease.deferCapture ? this.takePreparedOutput(lease, scale, resizeWindow) : null;
         // Reuse this output until the lease goes idle and restores the source.
         const previousScale = lease.scale;
         lease.onDesktop = false;
         lease.scale = scale;
-        try { await this.ensureOutput(lease, beforeMove); }
+        try {
+            if (prepared) {
+                lease.output = prepared;
+                lease.opening = prepared.place(scale);
+                try { await lease.opening; }
+                finally { lease.opening = null; }
+            } else await this.ensureOutput(lease, beforeMove);
+        }
         catch (error) {
+            if (prepared) this.suspendOutput(lease);
             lease.onDesktop = true;
             lease.scale = previousScale;
             throw error;
@@ -215,6 +267,9 @@ export default class PaneFerry extends Extension {
     }
     requireIdleInput(discrete) {
         if (discrete !== null && this.localPointer.localActive(discrete)) throw new Error('local_input_active');
+    }
+    requireIdleFocus(lease) {
+        if (this.scope(lease.root).includes(global.display.focus_window)) this.requireIdleInput(true);
     }
     desktopPoint(w, r) {
         const frame = w.get_frame_rect();
@@ -279,8 +334,9 @@ export default class PaneFerry extends Extension {
                 const scale = r.scale ?? 2;
                 const window = r.in_place === true && scale === 1 && !r.scene &&
                     root.get_client_type() === Meta.WindowClientType.WAYLAND ? this.describe(root) : null;
-                const onDesktop = !!window && !exceedsCapture(window);
-                const lease = {owner, root, output: null, scale, canvas: r.scene ?? null, preferDesktop: !!window, onDesktop};
+                const deferCapture = !!window && r.defer_capture === true;
+                const onDesktop = !!window && (deferCapture || !exceedsCapture(window));
+                const lease = {owner, root, output: null, scale, canvas: r.scene ?? null, preferDesktop: !!window, onDesktop, deferCapture};
                 this.leases.set(token, lease);
                 lease.unmanaged = root.connect('unmanaged', () => this.release(token));
                 try { const ready = this.prepareOutput(lease); if (ready) await ready; }
@@ -314,6 +370,7 @@ export default class PaneFerry extends Extension {
                     // A suppressed input must not reopen or move a private
                     // output. Check again if setup yielded to local input.
                     this.requireIdleInput(discrete);
+                    if (lease.deferCapture && lease.suspending && (r.op === 'scope' || r.op === 'resize')) throw new Error('capture_pending');
                     const ready = r.op === 'check_input' ? null : this.prepareOutput(lease);
                     if (ready) { await ready; this.requireIdleInput(discrete); }
                     if (this.leases.get(r.token) !== lease) throw new Error('window_unavailable');
@@ -349,13 +406,14 @@ export default class PaneFerry extends Extension {
                                 // Ubuntu may resize the original window while detached or
                                 // move it to a smaller monitor. Rebuild capture on a fitting
                                 // output once local input in this window has gone idle.
-                                const requireIdleFocus = () => {
-                                    if (this.scope(lease.root).includes(global.display.focus_window)) this.requireIdleInput(true);
-                                };
+                                const requireIdleFocus = () => this.requireIdleFocus(lease);
                                 requireIdleFocus();
                                 await this.promoteOutput(lease, root, root.width, root.height, requireIdleFocus);
                                 if (this.leases.get(r.token) !== lease) throw new Error('window_unavailable');
                                 result = describeScope(this.scope(lease.root));
+                            } else if (lease.prepared && (!scope.includes(lease.prepared.resizeWindow) ||
+                                GLib.get_monotonic_time() - lease.prepared.lastResize > 3000000)) {
+                                this.discardPrepared(lease);
                             }
                         }
                     }
@@ -368,11 +426,12 @@ export default class PaneFerry extends Extension {
                             if (w.get_client_type() === Meta.WindowClientType.WAYLAND) {
                                 let limits = this.describe(w);
                                 if (lease.onDesktop && exceedsCapture(limits, r.width, r.height)) {
-                                    await this.promoteOutput(lease, limits, r.width, r.height);
+                                    if (lease.deferCapture) this.requireIdleFocus(lease);
+                                    await this.promoteOutput(lease, limits, r.width, r.height, null, w);
                                     if (this.leases.get(r.token) !== lease || !this.scope(lease.root).includes(w))
                                         throw new Error('window_unavailable');
                                     limits = this.describe(w);
-                                }
+                                } else if (lease.prepared?.resizeWindow === w) this.discardPrepared(lease);
                                 if (exceedsCapture(limits, r.width, r.height)) throw new Error('resolution_limited');
                             }
                             if (w.is_fullscreen()) w.unmake_fullscreen();
@@ -456,7 +515,7 @@ export default class PaneFerry extends Extension {
             }
             invocation.return_value(new GLib.Variant('(s)', [JSON.stringify({result})]));
         } catch (error) {
-            const allowed = ['desktop_locked', 'desktop_application_unavailable', 'window_unavailable', 'session_controlled', 'session_limit', 'invalid_request', 'invalid_dimensions', 'invalid_text', 'clipboard_copy_failed', 'resolution_limited', 'wayland_text_unavailable', 'local_input_active'];
+            const allowed = ['desktop_locked', 'desktop_application_unavailable', 'window_unavailable', 'session_controlled', 'session_limit', 'invalid_request', 'invalid_dimensions', 'invalid_text', 'clipboard_copy_failed', 'resolution_limited', 'wayland_text_unavailable', 'local_input_active', 'capture_pending'];
             if (!allowed.includes(error.message)) console.error(`PaneFerry compositor API: ${error.message}
 ${error.stack}`);
             invocation.return_value(new GLib.Variant('(s)', [JSON.stringify({error: allowed.includes(error.message) ? error.message : 'wayland_bridge_failed'})]));

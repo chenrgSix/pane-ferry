@@ -32,12 +32,7 @@ export class VirtualOutput {
         this.localPointer = localPointer;
         if (root.get_monitor() < 0) throw new Error('window_unavailable');
         this.root = root;
-        this.original = root.get_frame_rect();
-        this.maximized = root.get_maximize_flags();
-        this.fullscreen = root.is_fullscreen();
         this.manager = global.backend.get_monitor_manager();
-        this.originalConnector = this.manager.get_monitors().find(m =>
-            this.manager.get_monitor_for_connector(m.get_connector()) === root.get_monitor())?.get_connector();
         this.path = null;
         this.connector = null;
         this.cancelled = false;
@@ -62,24 +57,25 @@ export class VirtualOutput {
     }
 
     open(scale = 2, beforeMove) {
+        return this.prepare(scale, () => {
+            beforeMove?.();
+            return this.place(scale);
+        });
+    }
+
+    prepare(scale, onReady) {
         // Serialize output discovery: two controllers must not claim each
         // other's connector while their asynchronous D-Bus calls overlap.
         if (this.opening) return this.opening;
-        this.opening = provisioning.then(() => this.create(scale, beforeMove));
+        this.opening = provisioning.then(() => this.create(scale, onReady));
         provisioning = this.opening.catch(() => {});
         return this.opening;
     }
 
-    async create(scale, beforeMove) {
+    async create(scale, onReady) {
         try {
             if (![1, 2].includes(scale)) throw new Error('invalid_dimensions');
             this.requireRoot();
-            this.original = this.root.get_frame_rect();
-            const buffer = this.root.get_buffer_rect();
-            this.maximized = this.root.get_maximize_flags();
-            this.fullscreen = this.root.is_fullscreen();
-            this.originalConnector = this.manager.get_monitors().find(m =>
-                this.manager.get_monitor_for_connector(m.get_connector()) === this.root.get_monitor())?.get_connector();
             const before = new Set(this.manager.get_monitors().map(m => m.get_connector()));
             [this.path] = await call(PATH, BUS, 'CreateSession', new GLib.Variant('(a{sv})', [{}]));
             this.requireRoot();
@@ -103,34 +99,9 @@ export class VirtualOutput {
                     const index = this.manager.get_monitor_for_connector(connector);
                     if (index >= 0) {
                         this.connector = connector;
-                        beforeMove?.();
                         this.unwatchPointer = this.localPointer.watchOutput(added[0]);
-                        this.moved = true;
-                        if (this.requireRoot().is_fullscreen()) this.requireRoot().unmake_fullscreen();
-                        this.requireRoot().unmaximize();
-                        this.requireRoot().move_to_monitor(index);
-                        const area = this.requireRoot().get_work_area_for_monitor(index);
-                        if (this.canvas) this.requireRoot().maximize();
-                        else {
-                            const monitor = global.display.get_monitor_geometry(index);
-                            const width = Math.min(this.original.width,
-                                Math.max(1, monitor.width - Math.max(0, buffer.width - this.original.width)));
-                            const height = Math.min(this.original.height,
-                                Math.max(1, monitor.height - Math.max(0, buffer.height - this.original.height)));
-                            // The inset positions a window; only the capture envelope
-                            // (including decorations) constrains its dimensions.
-                            const x = area.x + Math.max(0, Math.min(48, Math.floor((area.width - width) / 2)));
-                            const y = area.y + Math.max(0, Math.min(48, Math.floor((area.height - height) / 2)));
-                            this.requireRoot().move_resize_frame(true, x, y, width, height);
-                        }
-                        for (let repaint = 0; repaint < 40; repaint++) {
-                            if (this.requireRoot().get_compositor_private()?.get_resource_scale() === scale) {
-                                this.scale = scale;
-                                return;
-                            }
-                            await delay(25);
-                        }
-                        throw new Error('wayland_capture_unavailable');
+                        if (onReady) await onReady();
+                        return;
                     }
                 }
                 await delay(25);
@@ -140,6 +111,46 @@ export class VirtualOutput {
             await this.destroy();
             throw error;
         }
+    }
+
+    async place(scale) {
+        const root = this.requireRoot();
+        const index = this.manager.get_monitor_for_connector(this.connector);
+        if (index < 0) throw new Error('wayland_capture_unavailable');
+        // The source may have moved or resized while RecordVirtual was queued.
+        // Remember exactly what this placement will have to restore.
+        this.original = root.get_frame_rect();
+        const buffer = root.get_buffer_rect();
+        this.maximized = root.get_maximize_flags();
+        this.fullscreen = root.is_fullscreen();
+        this.originalConnector = this.manager.get_monitors().find(m =>
+            this.manager.get_monitor_for_connector(m.get_connector()) === root.get_monitor())?.get_connector();
+        this.moved = true;
+        if (this.fullscreen) root.unmake_fullscreen();
+        this.requireRoot().unmaximize();
+        this.requireRoot().move_to_monitor(index);
+        if (this.canvas) this.requireRoot().maximize();
+        else {
+            const area = this.requireRoot().get_work_area_for_monitor(index);
+            const monitor = global.display.get_monitor_geometry(index);
+            const width = Math.min(this.original.width,
+                Math.max(1, monitor.width - Math.max(0, buffer.width - this.original.width)));
+            const height = Math.min(this.original.height,
+                Math.max(1, monitor.height - Math.max(0, buffer.height - this.original.height)));
+            // The inset positions a window; only the capture envelope
+            // (including decorations) constrains its dimensions.
+            const x = area.x + Math.max(0, Math.min(48, Math.floor((area.width - width) / 2)));
+            const y = area.y + Math.max(0, Math.min(48, Math.floor((area.height - height) / 2)));
+            this.requireRoot().move_resize_frame(true, x, y, width, height);
+        }
+        for (let repaint = 0; repaint < 40; repaint++) {
+            if (this.requireRoot().get_compositor_private()?.get_resource_scale() === scale) {
+                this.scale = scale;
+                return;
+            }
+            await delay(25);
+        }
+        throw new Error('wayland_capture_unavailable');
     }
 
     close() {

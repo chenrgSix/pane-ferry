@@ -80,6 +80,37 @@ impl Info {
             order: self.stack_order,
         })
     }
+    fn capture_window(
+        &self,
+        root: u32,
+        width: u32,
+        height: u32,
+        previous: Option<&Window>,
+    ) -> Window {
+        Window {
+            window_id: self.window_id,
+            parent_id: self.parent_id.filter(|_| self.window_id != root),
+            title: self.title.clone(),
+            role: if self.window_id == root {
+                "toplevel"
+            } else if self.is_popup() {
+                "popup"
+            } else {
+                "dialog"
+            }
+            .into(),
+            presentation: self.presentation(),
+            x: self.x,
+            y: self.y,
+            width,
+            height,
+            scale_factor: if self.scale >= 1.5 { 2 } else { 1 },
+            geometry_revision: previous.map_or(1, |old| {
+                old.geometry_revision + u64::from(old.width != width || old.height != height)
+            }),
+            visible: !self.minimized,
+        }
+    }
     fn validate(&self) -> Result<()> {
         if self.id.parse::<u64>().is_err()
             || self.window_id == 0
@@ -130,6 +161,9 @@ impl Target {
         if self.info.bridge_version >= 10 {
             request["in_place"] = json!(true);
         }
+        if self.info.bridge_version >= 14 && self.info.native && scale == 1 && scene.is_none() {
+            request["defer_capture"] = json!(true);
+        }
         request
     }
 
@@ -161,6 +195,7 @@ fn bridge_error(code: &str) -> &'static str {
         "session_limit" => "active session limit reached",
         "desktop_locked" => "desktop_locked",
         "local_input_active" => "local_input_active",
+        "capture_pending" => "capture_pending",
         "resolution_limited" => "resolution_limited",
         "wayland_bridge_unavailable" => "wayland_bridge_unavailable",
         "wayland_capture_unavailable" => "wayland_capture_unavailable",
@@ -299,6 +334,7 @@ pub struct Backend {
     streams: RefCell<HashMap<u32, Stream>>,
     frame_wake: Arc<FrameWake>,
     pending_pull: bool,
+    waiting_for_output: bool,
     copied: Option<(u32, String, Instant)>,
     scene: Option<paneferry_protocol::SceneSize>,
     scene_node: Option<u32>,
@@ -354,17 +390,42 @@ impl Backend {
             cancel,
             move || notify.notify(),
         )?;
+        let mut windows = HashMap::new();
+        let mut infos = HashMap::new();
+        if target.info.bridge_version >= 14 && lease["on_desktop"] == true {
+            // Launch can advertise the acquired root before a controller starts
+            // polling. This also keeps a slow or locally busy first attach from
+            // moving a window inside wait_for_window after its caller has left.
+            let root: Info = serde_json::from_value(lease["window"].clone())?;
+            root.validate()?;
+            if root.id != target.info.id
+                || root.window_id != target.info.window_id
+                || root.pid != target.identity.pid
+            {
+                bail!("unknown window")
+            }
+            let pixels = |n: u32| (f64::from(n) * root.scale).round() as u32;
+            let (width, height) = (pixels(root.width), pixels(root.height));
+            paneferry_protocol::dimensions(width, height)
+                .map_err(|_| anyhow::anyhow!("resolution_limited"))?;
+            windows.insert(
+                root.window_id,
+                root.capture_window(root.window_id, width, height, None),
+            );
+            infos.insert(root.window_id, root);
+        }
         Ok(Self {
             rpc: RefCell::new(rpc),
             root_alive: true,
             target,
             input,
             keymap,
-            windows: HashMap::new(),
-            infos: HashMap::new(),
+            windows,
+            infos,
             streams: RefCell::new(HashMap::new()),
             frame_wake,
             pending_pull: false,
+            waiting_for_output: false,
             copied: None,
             scene,
             scene_node: None,
@@ -380,6 +441,9 @@ impl Backend {
         self.infos.get(&id).context("unknown window")
     }
     fn pull_frames(&mut self) -> Result<()> {
+        if self.waiting_for_output {
+            return Ok(());
+        }
         let mut streams = self.streams.borrow_mut();
         for (id, info) in &self.infos {
             let Some(stream) = streams.get_mut(id) else {
@@ -711,9 +775,15 @@ impl WindowBackend for Backend {
             }
         };
         let scope = match scope {
-            Err(error) if error.to_string() == "local_input_active" => {
-                // Keep the last complete geometry and frame until the bridge can
-                // move the oversized window without interrupting local input.
+            Err(error)
+                if matches!(
+                    error.to_string().as_str(),
+                    "local_input_active" | "capture_pending"
+                ) =>
+            {
+                // Keep the last complete geometry and frame while the output is
+                // being prepared or local input has priority over placement.
+                self.waiting_for_output = true;
                 return Ok(self.windows.values().cloned().collect());
             }
             Err(error) if error.to_string() == "unknown window" => {
@@ -748,6 +818,17 @@ impl WindowBackend for Backend {
             }
             result => result?,
         };
+        if std::mem::take(&mut self.waiting_for_output) {
+            // The first-frame deadline applies to a usable capture envelope.
+            for stream in self
+                .streams
+                .get_mut()
+                .values_mut()
+                .filter(|s| s.image.is_none())
+            {
+                stream.started = Instant::now();
+            }
+        }
         let discovered: Vec<Info> = serde_json::from_value(scope)?;
         if let Some(snapshot) = snapshot {
             let snapshot = snapshot?;
@@ -820,6 +901,7 @@ impl WindowBackend for Backend {
             if let std::collections::hash_map::Entry::Vacant(entry) = streams.entry(id) {
                 let reply = match self.call("capture", id) {
                     Ok(reply) => reply,
+                    Err(error) if error.to_string() == "capture_pending" => json!({"pending":true}),
                     Err(_) if id != self.target.info.window_id => continue,
                     Err(error) => return Err(error),
                 };
@@ -862,34 +944,12 @@ impl WindowBackend for Backend {
                 .as_ref()
                 .map(|i| (i.width, i.height))
                 .unwrap_or((pixels(info.width), pixels(info.height)));
-            let mut window = Window {
-                window_id: id,
-                parent_id: info.parent_id.filter(|_| id != self.target.info.window_id),
-                title: info.title.clone(),
-                role: if id == self.target.info.window_id {
-                    "toplevel"
-                } else if info.is_popup() {
-                    "popup"
-                } else {
-                    "dialog"
-                }
-                .into(),
-                presentation: info.presentation(),
-                x: info.x,
-                y: info.y,
+            let window = info.capture_window(
+                self.target.info.window_id,
                 width,
                 height,
-                scale_factor: if info.scale >= 1.5 { 2 } else { 1 },
-                geometry_revision: self.windows.get(&id).map_or(1, |w| w.geometry_revision),
-                visible: !info.minimized,
-            };
-            if self
-                .windows
-                .get(&id)
-                .is_some_and(|old| old.width != width || old.height != height)
-            {
-                window.geometry_revision += 1;
-            }
+                self.windows.get(&id),
+            );
             windows.insert(id, window);
             current.insert(id, info);
         }

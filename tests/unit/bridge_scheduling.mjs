@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../../apps/linux-agent/gnome-extension/exte
     .replace(/^import .*;\n/gm, '').replace('export default class', 'class');
 const types = {NORMAL: 0, POPUP_MENU: 1, DESKTOP: 2, DOCK: 3};
 let now = 1;
-function fixture(native = false) {
+function fixture(native = false, VirtualOutput) {
     const root = {get_client_type: () => native ? 1 : 2, get_pid: () => 123,
         get_id: () => 7, get_stable_sequence: () => 7, get_window_type: () => types.NORMAL,
         connect: () => 1, disconnect: () => {},
@@ -30,7 +30,7 @@ function fixture(native = false) {
         Meta: {WindowClientType: {WAYLAND: 1, X11: 2}, WindowType: types},
         Clutter: {PickMode: {REACTIVE: 1}}, TextEncoder,
         Main: main, global: {get_window_actors: () => windows.map(meta_window => ({meta_window})), display, stage},
-        windowKind, preservesPopupFocus, applicationOutputSize: [4352, 2432], console,
+        windowKind, preservesPopupFocus, VirtualOutput, applicationOutputSize: [4352, 2432], console,
     });
     const bridge = new ShellBridge();
     bridge.localPointer = {localActive: () => false};
@@ -238,6 +238,49 @@ console.log('PASS: ordinary Wayland stays on its monitor; covered coordinates an
     assert.equal(openings, 2, 'a restored source must be checked before another placement');
 }
 console.log('PASS: a reused Wayland lease recovers an oversized original without taking local focus');
+
+for (const conclusion of ['place', 'shrink', 'release']) {
+    let finish, opens = 0, moves = 0, closes = 0, width = 1600;
+    class Output {
+        prepare() { opens++; return new Promise(resolve => { finish = resolve; }); }
+        async place() { moves++; }
+        async close() { closes++; }
+    }
+    const f = fixture(true, Output);
+    f.bridge.leases.clear();
+    f.bridge.describe = () => ({window_id: 7, width, height: 760, buffer_width: width + 52,
+        buffer_height: 812, max_width: moves ? 4300 : 1548, max_height: 848, scale: 1});
+    async function call(op, extra) {
+        const c = f.call(op, extra);
+        await c.promise;
+        return c.replies[0];
+    }
+    const acquired = await call('acquire', {id: '7', pid: 123, in_place: true, defer_capture: true, scale: 1});
+    assert.equal(acquired.result.on_desktop, true);
+    const token = {token: acquired.result.token};
+    assert.equal(opens, 0);
+    assert.deepEqual(await call('scope', token), {error: 'capture_pending'});
+    assert.deepEqual(await call('scope', token), {error: 'capture_pending'});
+    assert.equal(opens, 1);
+    if (conclusion === 'release') {
+        await call('release', token); finish(); await Promise.resolve();
+        assert.equal(closes, 1); assert.equal(moves, 0); continue;
+    }
+    finish(); await Promise.resolve();
+    assert.equal(moves, 0, 'allocation alone must never move a window');
+    assert.ok((await call('scope', {...token, capture_lookup: true})).result);
+    f.display.focus_window = f.root;
+    f.bridge.localPointer.localActive = () => true;
+    assert.deepEqual(await call('scope', token), {error: 'local_input_active'});
+    assert.equal(moves, 0);
+    if (conclusion === 'shrink') width = 720;
+    f.bridge.localPointer.localActive = () => false;
+    assert.ok((await call('scope', token)).result);
+    assert.equal(moves, conclusion === 'place' ? 1 : 0);
+    await call('release', token);
+    assert.equal(closes, 1);
+}
+console.log('PASS: pending output polls retain ownership, require a live caller to move, and discard unused outputs');
 
 for (const native of [true, false]) {
     const f = fixture(native);

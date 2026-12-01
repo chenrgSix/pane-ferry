@@ -6,7 +6,7 @@ use paneferry_core::{load_catalog, App, SessionBus};
 use paneferry_protocol::{identifier, read_line_limit, LaunchMode, Request, VideoActivity, Window};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     io::{BufReader, Read, Write},
     os::unix::{
@@ -81,6 +81,28 @@ fn triggers_fast_scan(request: &Request) -> bool {
             }
             | Request::Key { pressed: true, .. }
     )
+}
+
+fn configure_window(
+    backend: &dyn backend::WindowBackend,
+    pending: &mut VecDeque<(u32, u32, u32)>,
+    window_id: u32,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    pending.retain(|(id, _, _)| *id != window_id);
+    match backend.configure(window_id, width, height) {
+        Err(error)
+            if matches!(
+                error.to_string().as_str(),
+                "capture_pending" | "local_input_active"
+            ) =>
+        {
+            pending.push_back((window_id, width, height));
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn prioritize_recaptures(windows: &mut [Window], retries: &HashSet<u32>) {
@@ -1467,6 +1489,9 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
     let mut exit_notified = false;
     let mut known: HashMap<u32, Window> = HashMap::new();
     let mut retry_windows = HashSet::new();
+    // A dropped controller must also drop its uncommitted resizes. Only the
+    // latest size per window can be retried on a subsequent live scan.
+    let mut pending_sizes = VecDeque::new();
     let mut pending_request = None;
     let mut video_activity = VideoActivity::Foreground;
     let mut video_color = paneferry_protocol::ColorMode::Compatible;
@@ -2003,7 +2028,13 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
                                 window_id,
                                 width,
                                 height,
-                            } => b.configure(window_id, width, height)?,
+                            } => configure_window(
+                                b.as_ref(),
+                                &mut pending_sizes,
+                                window_id,
+                                width,
+                                height,
+                            )?,
                             Request::KeyFrame { window_id } => {
                                 if !b.windows().get(&window_id).is_some_and(|w| w.visible) {
                                     bail!("window unavailable");
@@ -2164,6 +2195,20 @@ fn client(out: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
             let existing = s.existing.is_some();
             let desktop_mode = s.desktop_monitor.is_some();
             if let Some(b) = s.backend.as_mut() {
+                if scan_due {
+                    if let Some((id, width, height)) = pending_sizes.pop_front() {
+                        if let Err(error) =
+                            configure_window(b.as_ref(), &mut pending_sizes, id, width, height)
+                        {
+                            let code = request_error::code(&error.to_string());
+                            send(
+                                &mut out,
+                                json!({"type":"error","code":code,"window_id":id}),
+                                &sid,
+                            )?;
+                        }
+                    }
+                }
                 let status = b.input_status();
                 if status != input_status {
                     input_status = status;
