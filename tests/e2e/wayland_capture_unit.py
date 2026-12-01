@@ -11,7 +11,7 @@ from unittest.mock import patch
 source = Path(__file__).resolve().parents[2] / 'apps/linux-agent/src/wayland_helper.py'
 
 
-def run(deliver=True, timeout=False, disappear=False):
+def run(deliver=True, timeout=False, disappear=False, change_output=False):
     callbacks, ready, stopped, unsubscribed = {}, [], [], []
     clock = [0]
     class Connection:
@@ -49,10 +49,13 @@ def run(deliver=True, timeout=False, disappear=False):
         scopes.append(True)
         # The fourth explicit capture sees a child disappear between requests.
         ids = [1] if len(scopes) >= (4 if disappear else 5) else [1, 2]
-        return [{'window_id': key, 'id': str(key)} for key in ids]
+        return [{'window_id': key, 'id': str(key), 'capture_size': (
+            [4352, 2432] if change_output and key == 1 and len(scopes) >= 3 else [1600, 900])} for key in ids]
     requests = [{'op': 'acquire'}, {'op': 'capture', 'window_id': 1},
                 {'op': 'capture', 'window_id': 2}, {'op': 'capture', 'window_id': 1},
                 {'op': 'capture', 'window_id': 2}, {'op': 'scope'}]
+    if change_output:
+        requests.append({'op': 'capture', 'window_id': 1})
     class Input(io.BytesIO):
         reads = 0
         def readline(self, *args):
@@ -68,11 +71,14 @@ def run(deliver=True, timeout=False, disappear=False):
     answers = [json.loads(line) for line in output.getvalue().splitlines()]
     assert answers[1]['result'] == {'pending': True}, answers
     assert answers[2]['result'] == {'pending': True}, answers
-    assert len(stopped) == len(created) == len(unsubscribed) == 2
-    assert len(set(stopped)) == 2, stopped
+    assert len(set(stopped)) == len(stopped) == len(created) == len(unsubscribed) == (3 if change_output else 2)
     assert 'result' in answers[-1], 'one failed child must not stop the helper'
     if timeout:
         assert answers[3]['error'] == answers[4]['error'] == 'wayland_capture_unavailable'
+    elif change_output:
+        assert answers[3]['result'] == {'pending': True}
+        assert answers[4]['result'] == {'node': 102}
+        assert answers[-1]['result'] == {'node': 103}, 'the old node may already have signalled'
     else:
         assert answers[3]['result'] == {'node': 101}
         if disappear: assert answers[4]['error'] == 'window_unavailable'
@@ -82,4 +88,5 @@ def run(deliver=True, timeout=False, disappear=False):
 run()
 run(disappear=True)
 run(deliver=False, timeout=True)
+run(change_output=True)
 print('PASS: nonblocking PipeWire startup, independent node callbacks, disappearing children, timeout and exact resource cleanup')

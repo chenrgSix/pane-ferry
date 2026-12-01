@@ -2,6 +2,7 @@
 import json
 import sys
 import time
+from typing import NamedTuple
 import gi
 gi.require_version('Gio', '2.0')
 from gi.repository import Gio, GLib
@@ -11,6 +12,14 @@ PATH = '/io/paneferry/Windows'
 IFACE = 'io.paneferry.Windows1'
 CAST = 'org.gnome.Mutter.ScreenCast'
 conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+class Capture(NamedTuple):
+    session: str
+    nodes: list
+    signal: int
+    started: float
+    geometry: tuple
 
 
 def call(bus, path, interface, method, args=None, timeout=2000):
@@ -41,9 +50,8 @@ def main():
     def stop_capture(key):
         capture = captures.pop(key, None)
         if capture:
-            session, _node, signal, _started = capture
-            conn.signal_unsubscribe(signal)
-            try: call(CAST, session, CAST+'.Session', 'Stop')
+            conn.signal_unsubscribe(capture.signal)
+            try: call(CAST, capture.session, CAST+'.Session', 'Stop')
             except GLib.Error: pass
     try:
         while True:
@@ -67,6 +75,11 @@ def main():
                                    if w['window_id'] == request['window_id']), None)
                     if not window: raise ValueError('window_unavailable')
                     key = window['window_id']
+                    # Mutter fixes the buffer envelope at RecordWindow time, before
+                    # PipeWire publishes its node and Rust can own a pipeline.
+                    geometry = (window['id'], window.get('capture_size'), window.get('scale'))
+                    if key in captures and captures[key].geometry != geometry:
+                        stop_capture(key)
                     if key not in captures:
                         session = call(CAST, '/org/gnome/Mutter/ScreenCast', CAST, 'CreateSession', GLib.Variant('(a{sv})', ({},)))[0]
                         signal = None
@@ -76,17 +89,17 @@ def main():
                             signal = conn.signal_subscribe(CAST, CAST+'.Stream', 'PipeWireStreamAdded', stream, None, Gio.DBusSignalFlags.NONE,
                                 lambda _c, _s, _p, _i, _n, params, nodes=node: nodes.append(params.unpack()[0]))
                             call(CAST, session, CAST+'.Session', 'Start')
-                            captures[key] = (session, node, signal, time.monotonic())
+                            captures[key] = Capture(session, node, signal, time.monotonic(), geometry)
                         except Exception:
                             if signal is not None: conn.signal_unsubscribe(signal)
                             try: call(CAST, session, CAST+'.Session', 'Stop')
                             except GLib.Error: pass
                             raise
-                    _session, nodes, _signal, started = captures[key]
-                    if not nodes and time.monotonic() - started > 3:
+                    capture = captures[key]
+                    if not capture.nodes and time.monotonic() - capture.started > 3:
                         stop_capture(key)
                         raise ValueError('wayland_capture_unavailable')
-                    result = {'node': nodes[0]} if nodes else {'pending': True}
+                    result = {'node': capture.nodes[0]} if capture.nodes else {'pending': True}
                 elif op == 'stop_capture':
                     stop_capture(request['window_id'])
                     result = {}
