@@ -75,6 +75,7 @@ export class VirtualOutput {
             if (![1, 2].includes(scale)) throw new Error('invalid_dimensions');
             this.requireRoot();
             this.original = this.root.get_frame_rect();
+            const buffer = this.root.get_buffer_rect();
             this.maximized = this.root.get_maximize_flags();
             this.fullscreen = this.root.is_fullscreen();
             this.originalConnector = this.manager.get_monitors().find(m =>
@@ -110,9 +111,18 @@ export class VirtualOutput {
                         this.requireRoot().move_to_monitor(index);
                         const area = this.requireRoot().get_work_area_for_monitor(index);
                         if (this.canvas) this.requireRoot().maximize();
-                        else this.requireRoot().move_resize_frame(true, area.x + 48, area.y + 48,
-                            Math.min(this.original.width, area.width - 96),
-                            Math.min(this.original.height, area.height - 96));
+                        else {
+                            const monitor = global.display.get_monitor_geometry(index);
+                            const width = Math.min(this.original.width,
+                                Math.max(1, monitor.width - Math.max(0, buffer.width - this.original.width)));
+                            const height = Math.min(this.original.height,
+                                Math.max(1, monitor.height - Math.max(0, buffer.height - this.original.height)));
+                            // The inset positions a window; only the capture envelope
+                            // (including decorations) constrains its dimensions.
+                            const x = area.x + Math.max(0, Math.min(48, Math.floor((area.width - width) / 2)));
+                            const y = area.y + Math.max(0, Math.min(48, Math.floor((area.height - height) / 2)));
+                            this.requireRoot().move_resize_frame(true, x, y, width, height);
+                        }
                         for (let repaint = 0; repaint < 40; repaint++) {
                             if (this.requireRoot().get_compositor_private()?.get_resource_scale() === scale) {
                                 this.scale = scale;

@@ -8,9 +8,11 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('../../apps/linux-agent/gnome-extension/virtualOutput.js', import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 
-function fixture({hold, fail, scale = 1} = {}) {
+function fixture({hold, fail, scale = 1, width = 700, height = 450} = {}) {
     const requests = [], pending = [], timers = [], unsafe = [], moves = [], handlers = new Map();
     const watched = new Set();
+    const placements = [];
+    const area = {x: 0, y: 0, width: 4352, height: 2432};
     const localPointer = {watchOutput(monitor) {
         const name = monitor.get_connector();
         watched.add(name);
@@ -22,14 +24,15 @@ function fixture({hold, fail, scale = 1} = {}) {
     };
     const root = {
         get_monitor: () => monitor,
-        get_frame_rect: () => ({x: 12, y: 24, width: 700, height: 450}),
+        get_frame_rect: () => ({x: 12, y: 24, width, height}),
+        get_buffer_rect: () => ({width: width + 52, height: height + 52}),
         get_maximize_flags: () => 0, is_fullscreen: () => false,
         connect: (signal, callback) => { const id = ++nextHandler; handlers.set(id, {signal, callback}); return id; },
         disconnect: id => handlers.delete(id),
         unmaximize: () => check('unmaximize'),
         move_to_monitor: index => { check('move_to_monitor'); moves.push(index); monitor = index; },
-        get_work_area_for_monitor: () => ({x: 0, y: 0, width: 1600, height: 900}),
-        move_resize_frame: () => check('move_resize_frame'),
+        get_work_area_for_monitor: () => area,
+        move_resize_frame: (_user, x, y, w, h) => { check('move_resize_frame'); placements.push([x, y, w, h]); },
         get_compositor_private: () => { check('get_compositor_private'); return {get_resource_scale: () => scale}; },
     };
     const manager = {
@@ -53,9 +56,9 @@ function fixture({hold, fail, scale = 1} = {}) {
     const GLib = {Variant: class {}, PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
         timeout_add(_priority, _ms, callback) { timers.push(callback); }};
     const VirtualOutput = vm.runInNewContext(source + '\nVirtualOutput;',
-        {Gio, GLib, global: {backend: {get_monitor_manager: () => manager}}});
+        {Gio, GLib, global: {backend: {get_monitor_manager: () => manager}, display: {get_monitor_geometry: () => area}}});
     return {output: () => new VirtualOutput(root, null, localPointer),
-        watched, requests, pending, timers, unsafe, moves, handlers,
+        watched, requests, pending, timers, unsafe, moves, handlers, placements,
         dying(clearMonitor = true) {
             dying = true;
             for (const {signal, callback} of handlers.values()) if (signal === 'unmanaging') callback();
@@ -81,6 +84,13 @@ await test('normal release restores a living window and repeated close stops exa
     await Promise.all([output.close(), output.close()]);
     assert.deepEqual(f.moves, [1, 0]);
     assert.equal(f.requests.filter(x => x === 'Stop').length, 1);
+    f.assertClean();
+});
+await test('a fitting tall window keeps its full frame and uses a smaller inset', async () => {
+    const f = fixture({width: 1440, height: 2370}), output = f.output();
+    await output.open(1);
+    assert.deepEqual(f.placements, [[48, 31, 1440, 2370]]);
+    await output.close();
     f.assertClean();
 });
 for (const clearMonitor of [false, true]) await test(`unmanaging forbids native restore, monitor cleared=${clearMonitor}`, async () => {
