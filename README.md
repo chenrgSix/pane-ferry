@@ -1,36 +1,60 @@
 # 窗渡 PaneFerry
 
-在 Mac、Windows 和 Ubuntu 之间使用远端图形应用。设备可同时发布和接收，应用和文件仍留在原设备；各平台支持范围见使用教程。
+窗渡让你在局域网内的 Mac、Windows 和 Ubuntu 之间共享应用窗口。例如，在 Mac 上接入 Ubuntu 已经打开的 Firefox，就能继续使用原来的标签页和登录状态。窗口显示在 Mac 上，应用仍在 Ubuntu 上运行，下载的文件也保存在 Ubuntu。
 
-Ubuntu 安装包 `paneferry_0.1.5-1_amd64.deb` 随附 GNOME 扩展 v14。在 GNOME 50 上接管本机已有的 Wayland 窗口时，请在“扩展”中启用“窗渡 PaneFerry”。
-
-**开始使用：[下载 v0.1.5 正式版](https://github.com/chenrgSix/pane-ferry/releases/tag/v0.1.5) · [使用教程](docs/usage.md) · [版本记录](CHANGELOG.md)**
+**[下载各平台安装包](https://github.com/chenrgSix/pane-ferry/releases) · [快速开始](#快速开始) · [产品功能](#产品功能) · [完整使用教程](docs/usage.md) · [版本记录](CHANGELOG.md)**
 
 许可证：[PolyForm Noncommercial 1.0.0](LICENSE)。商业用途须符合许可证的明确授权范围或另行取得授权，详见下方[许可证与商业授权](#许可证与商业授权)。
 
-产品显示名称统一为 **窗渡 PaneFerry**，命令与软件包使用 `paneferry` 前缀。升级继续使用原有设备身份、配对和配置；保留的内部标识与新旧名称对应见[命名与升级兼容](docs/naming.md)。
+## 快速开始
 
-**双向组件（2026-10-22）：** 已加入 Mac 发布、Ubuntu 接收和统一管理入口，每个平台交付一个 窗渡 PaneFerry。设备连接、目录和窗口保留来源设备，预留多设备扩展；实际多设备并发尚未验收。Mac → Ubuntu 已通过真实 H.264 画面、点击、中文与 emoji 提交、双向文本剪贴板、缩放、同会话重连和断开保留应用验证。使用步骤与当前边界见 [Mac 发布指南](docs/mac-publishing.md)。
+### 两台电脑分别安装
 
-**原生传输（2026-10-22）：** 两端已接入统一传输、QUIC 可靠流及设备配对，产品仅使用 QUIC。使用方法见[统一传输指南](docs/native-transport.md)；删除 SSH 前后的实机双向回归、多设备隔离和新包范围见[QUIC 独立链路验收](docs/quic-only-validation.md)。
+两端各装一份窗渡，每台设备都可以同时共享本机应用和接收远端窗口。本页按 **v0.1.5 正式版** 编写。在发布页选定版本，展开 **Assets**，下载对应平台的安装包，用同一版本的 `SHA256SUMS` 核对文件。
 
-**整桌面模式（实验功能）：** Mac 工作台可按显示器连接 Ubuntu 当前登录的 GNOME 桌面，使用同一配对、QUIC、H.264 和输入链路；关闭本机窗口只断开连接。应用模式仍单独存在，桌面模式不会调整 Ubuntu 显示器或关闭应用。首版范围、实测与部署状态见[整桌面模式](docs/desktop-mode.md)。
+| 设备 | 安装方式 |
+| --- | --- |
+| Apple Silicon Mac（macOS 13 及以上） | 解压以 `-macos-arm64.zip` 结尾的安装包，将“窗渡 PaneFerry.app”拖入“应用程序”。 |
+| Windows x86_64 | 运行以 `-windows-x86_64-setup.exe` 结尾的安装程序，按当前用户安装。共享窗口时保持 Windows 桌面已登录并解锁。 |
+| Ubuntu x86_64 | 双击以 `_amd64.deb` 结尾的安装包，用“应用中心”或“软件安装”安装，然后从应用菜单打开窗渡。用户目录安装可选 `-linux-x86_64.tar.gz`。[脚本安装步骤](docs/usage.md#ubuntu脚本安装包保留兼容) |
 
-已在 Apple Silicon Mac 与 Ubuntu 26.04 上验证 xterm 的真实画面、键鼠输入、窗口缩放、隐藏恢复和断开重连。控制端输入法与主动双向文本、截图及文件剪贴板已实现，并在原桌面 Firefox 上实测点击、中文输入、多行粘贴和复制回传。以 `docs/validation.md` 的实际记录为准。
+Ubuntu 安装包 `paneferry_0.1.5-1_amd64.deb` 随附 GNOME 扩展 v14。在 GNOME 50 上接管本机已有的 Wayland 窗口时，请在“扩展”中启用“窗渡 PaneFerry”。首次安装后若找不到扩展，先保存工作，再注销并重新登录 Ubuntu 桌面。
 
-Mac 接收端默认按内容区的逻辑尺寸调整远端窗口，沿用远端应用缩放；自动和固定尺寸都等比显示，并按实际图像区域映射鼠标。“显示 → 自动适应窗口”可恢复跟随，也可在“设置分辨率…”中指定固定像素宽高。
+### 在 Mac 上打开 Ubuntu 的应用窗口
 
-Mac 接收画面使用 H.264。可在显示设置选择 30 或 60 帧/秒上限，默认 60；已打开的窗口可从“显示 → 帧率”即时切换。发布端能力与画面反馈仍会限制实际帧率，窗口副标题显示当前接收帧率。
+1. 两台电脑接入可互访的局域网，分别打开窗渡。在 Ubuntu 的“本机共享”确认共享已开启。设备使用原生 QUIC 连接，默认端口为 UDP 42424。
+2. 在 Ubuntu 的“设备管理”点击“生成本机邀请”，通过可信方式把邀请传到 Mac。邀请五分钟内有效，只能使用一次。
+3. 在 Mac 的“设备管理 → 添加设备”填写 Ubuntu 的局域网地址（例如 `192.168.1.20:42424`，请换成实际 IP），粘贴邀请，点击“配对设备”。两端都会保存配对关系。
+4. 在 Mac 的“应用工作台 → 当前设备”选择 Ubuntu。在“运行中的窗口”找到 Firefox，点“连接窗口”。如果 Firefox 已安装但尚未打开，在应用列表找到它，点“在原桌面打开”。
+5. 首次接管时，在 **Ubuntu 本机** 的系统控制授权弹窗点“允许”。现在可以在 Mac 的 Firefox 接收窗口里点击、滚动和输入。
+6. 用完后关闭 **Mac 接收窗口**，Firefox 会继续在 Ubuntu 上运行。下次从“运行中的窗口”重新连接即可。若要结束 Firefox，请在远端应用画面内退出。
+
+一次配对可双向使用。要在 Ubuntu 上打开 Mac 应用，在 Mac 的“本机共享”开启共享，点击“允许共享所需权限”，为 `PaneFerryNode.app` 授予屏幕录制和辅助功能权限。然后在 Ubuntu 工作台选择这台 Mac，打开应用或连接已有窗口。[Mac 发布指南](docs/mac-publishing.md)
+
+要使用 Windows 上的应用，在 Windows 的“本机共享”开启共享，与控制端配对，再从控制端的“运行中的窗口”选择目标窗口。属于该窗口的菜单和对话框可随主窗口一起显示。[Windows 发布指南](docs/windows-publishing.md)
+
+配对失败时，先核对邀请是否过期、地址是否属于发出邀请的电脑，以及两端能否通过 UDP 42424 通信。已经配对却看不到应用时，检查对方是否开启共享，再点“刷新应用”。已有窗口的变化用“刷新运行状态”查看。[常见问题](docs/usage.md#7-常见问题)
+
+## 产品功能
+
+| 功能 | 使用方式与支持范围 |
+| --- | --- |
+| 应用工作台 | 按名称搜索所选设备的应用或窗口。点星号收藏常用应用，也可从“最近使用”再次打开。切换设备后，已打开的窗口仍连接原设备。 |
+| Ubuntu 独立运行 | 两人需要分别操作时，可在支持的应用条目上点“独立运行”，在独立虚拟桌面启动或恢复该应用。本机使用者可继续操作原桌面。 |
+| 多窗口接管 | 手动连接应用后，可用“新窗口自动接入”选择后续要接入的窗口。“接管全部窗口”会连接这台设备已有和新出现的可接管窗口。两项默认关闭。 |
+| 整桌面（实验功能） | 在“整桌面”选中显示器，点“连接桌面”，可操作 Ubuntu GNOME/Wayland 或 Windows 当前已登录的桌面。调整接收窗口只改变本机显示大小。[整桌面说明](docs/desktop-mode.md) |
+| 输入与剪贴板 | 中文由本机输入法组合后提交。跨设备剪贴板仅在主动复制或粘贴时传输。Mac 控制 Ubuntu 的 X11/XWayland 窗口时可双向传递文本、截图、文件和文件夹。控制 Windows 窗口时使用远端剪贴板。[剪贴板格式与上限](docs/clipboard.md) |
+| 窗口尺寸 | 在“显示设置”选择“适配本机窗口”或“保持源窗口尺寸”。Mac 接收窗口的“显示”菜单还可切换全屏或指定固定分辨率。[窗口显示设置](docs/usage.md#4-窗口显示和帧率) |
+| 帧率与画质 | 帧率上限可选 30 或 60 帧/秒，默认 60，实际帧率随画面和连接状态变化。Mac 已打开的窗口可从“显示 → 帧率”即时切换。发布端支持时，Mac 和 Ubuntu 接收端还可试用 4:4:4 清晰色彩，改善彩色文字和细线的显示。 |
+| 系统声音 | 可收听 Windows 或 Ubuntu 的系统播放声音。在“设备管理”为指定设备开启“接收这台设备的系统声音”。声音默认关闭，关闭画面后仍可收听，关闭声音开关即停止。[系统声音说明](docs/system-audio.md) |
 
 ## 运行链路
 
-启动器真实读取 Ubuntu 已安装的图形应用名称和图标；“运行中的桌面窗口”和“远程会话”分别显示。应用安装或卸载后重新读取即可更新。原来的 apps.json 作为可选自定义入口保留，详见 [应用与窗口发现](docs/application-discovery.md)。
+Ubuntu Agent 以当前用户身份读取应用名称、图标和可接管的窗口。客户端只能请求发布端列出的应用 ID。GNOME 优先接入已有窗口，应用尚未运行时在原桌面启动。显式选择“独立运行”会使用 Xvfb 和 Openbox。固定启动参数或指定 X11/XWayland 进程可在发布端的 `apps.json` 配置。[应用与窗口发现](docs/application-discovery.md)
 
-Linux Agent 可接管原桌面窗口或在独立 Xvfb + Openbox 会话中运行应用。画面经已配对 QUIC 传给 Swift/AppKit `NSWindow`，H.264 视频使用 VideoToolbox 解码。整桌面模式通过 GNOME/Mutter 按显示器采集，不创建应用副本。键鼠、大小和会话控制仍由自有控制协议处理，窗口副标题显示实际收到的像素尺寸和编码模式。
+配对设备通过原生 QUIC 可靠流传输 H.264 画面、键鼠输入和会话控制。Mac 使用 AppKit 窗口和 VideoToolbox 解码，Ubuntu 使用 GTK/GStreamer 接收。短暂断网后，接收窗口会尝试重连原会话，前提是远端应用和会话仍在运行。[统一传输指南](docs/native-transport.md) · [QUIC 链路验收](docs/quic-only-validation.md)
 
-新版 Ubuntu GNOME 优先接入已有原窗口，或在原桌面启动应用后连接。需要单独操作时，可从支持的应用入口选择“独立运行”。也可通过服务端白名单显式接入当前桌面中指定进程的 X11/XWayland 窗口，保留原进程与登录状态。原生连接默认监听 UDP 42424，面向局域网，不自动配置公网映射。
-
-Windows 安装包支持应用窗口、源端弹窗与菜单合成、按显示器整桌面接管，以及默认关闭的设备系统声音。Mac → Windows 的窗口、整桌面及音频已获实机反馈；其他跨平台组合仍需验证。见 [Windows 发布指南](docs/windows-publishing.md)、[Windows 控制端](docs/windows-receiving.md)和[系统声音](docs/system-audio.md)。
+命令与软件包使用 `paneferry` 前缀。升级沿用原有设备身份、配对和配置。[命名与升级兼容](docs/naming.md)
 
 ## 仓库
 
@@ -53,24 +77,27 @@ Windows 安装包支持应用窗口、源端弹窗与菜单合成、按显示器
 
 ## 从源码运行
 
-使用发布安装包请先阅读[使用教程](docs/usage.md)，包含安装、配对、双向接管、窗口显示与帧率、升级与恢复。以下步骤面向开发者。
+在对应系统准备好工具链，从仓库根目录运行构建脚本。生成的应用或安装包可按上方[快速开始](#快速开始)使用。
 
-1. 阅读 Linux Agent、Mac WindowHost 和 Launcher 目录内 README，按对应平台安装依赖并编译。不要在没有图形运行依赖的 Linux 上将编译成功当作可运行。
-2. 默认读取该 Linux 用户已安装的桌面应用；可额外配置 apps.json，保留固定参数或已有进程的自定义入口。客户端只能提交服务端列出的 ID，不能提交任意程序或 shell 命令。
-3. 在 Linux 安装用户级 Agent，并启动用户服务。发布器使用用户私有 Unix socket；打开管理界面后启动 QUIC 设备连接组件。
-4. 按[统一传输指南](docs/native-transport.md)在任一端生成邀请，另一端填写对方地址并配对。一次配对支持双向使用，无需 SSH 账号、密码或返回通道。
-5. 在管理界面选择已配对设备、读取应用并打开原生窗口。可为多台设备分别配对；切换列表不会改变已打开窗口的归属。
-6. 点击 Mac 窗口红色关闭按钮或退出宿主会断开连接并保留远端应用；需要关闭远端程序时，使用其画面内的关闭按钮或退出菜单。原生模式请保留会话 ID，以便再次连接。
+| 平台 | 构建命令 | 依赖与组件说明 |
+| --- | --- | --- |
+| macOS | `bash apps/launcher/scripts/build-macos.sh` | [启动器](apps/launcher/README.md) · [Mac 窗口宿主](apps/mac-windowhost/README.md) |
+| Windows | 在 PowerShell 中运行 `.\scripts\build-windows.ps1` | [Windows 控制端构建](docs/windows-receiving.md#构建和启动) |
+| Ubuntu | `bash scripts/build-deb.sh` | [Debian 包构建](docs/debian-package.md) · [Linux Agent](apps/linux-agent/README.md) |
 
 ## 当前边界
 
-本机兼容接口使用版本化 JSON Lines，网络使用 QUIC 可靠流；Mac 接收端使用 H.264 关键帧/P 帧视频，Ubuntu 接收端维持原有策略。视频采用有损 4:2:0 编码，已实现基于 UDP 的 QUIC 可靠流与 XDamage；未实现 WebRTC、QUIC DATAGRAM、Protobuf 或 Metal。文字在控制端组合后提交，文本、图片与文件复制/粘贴仅由主动操作触发，不做后台同步；格式、大小和缓存限制见[剪贴板说明](docs/clipboard.md)。精确输入法候选框位置、Retina 双屏、复杂菜单、GPU 应用、断网恢复矩阵与长期性能仍待完整验收。
+已在 Apple Silicon Mac 与 Ubuntu 26.04 上验证 xterm 的真实画面、键鼠输入、窗口缩放、隐藏恢复和断开重连。控制端输入法与主动双向文本、截图及文件剪贴板已实现，并在原桌面 Firefox 上实测点击、中文输入、多行粘贴和复制回传。以 `docs/validation.md` 的实际记录为准。
 
-不要传输密码、私钥、令牌到聊天或仓库。无需管理员权限运行 Agent；软件拥有运行它的 Linux 用户权限，应用白名单不是 OS 沙箱。建议为远程应用使用专用低权限账户。
+Ubuntu 接收 Mac 应用时，双机测试已覆盖 H.264 画面、点击、中文和 emoji 输入、双向文本剪贴板、缩放及同会话重连。[双向测试记录](docs/quic-only-validation.md)
+
+Windows 安装包支持应用窗口、源端弹窗与菜单合成、按显示器整桌面接管，以及默认关闭的设备系统声音。Mac → Windows 的窗口、整桌面及音频已获实机反馈；其他跨平台组合仍需验证。见 [Windows 发布指南](docs/windows-publishing.md)、[Windows 控制端](docs/windows-receiving.md)和[系统声音](docs/system-audio.md)。
+
+多台物理设备并发、复杂菜单、跨屏与长期运行仍待完整验收。远端应用拥有发布端当前用户的权限。配对和本机授权的边界见[威胁模型](docs/threat-model.md)。
 
 ## 构建与验证
 
-见 `docs/validation.md`。`scripts/check.sh` 用于已装好工具链的开发机器；它不安装依赖、不连接远端、不修改系统服务。Mac 的 Swift/AppKit 构建只能在具备 macOS SDK 的 Mac 完成。
+在已装好项目工具链的开发机上运行 `bash scripts/check.sh`。Swift/AppKit 构建需要 macOS SDK。各平台的本地测试和双机实测分别列在[验证记录](docs/validation.md)和[验收清单](docs/acceptance.md)中。
 
 ## 许可证与商业授权
 
