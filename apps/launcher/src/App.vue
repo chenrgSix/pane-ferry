@@ -795,7 +795,7 @@ onUnmounted(() => {
       </nav>
       <div class="aside-bottom">
         <span class="network-note"><span class="status-dot" />设备间加密连接</span>
-        <small>开发预览 0.1.4</small>
+        <small>正式版 0.1.5</small>
       </div>
     </aside>
     <main>

@@ -1,23 +1,23 @@
 # 窗渡 PaneFerry 使用教程
 
-适用于 **v0.1.4 开发者预览版**。两端各安装一份窗渡，就能在 Mac 使用 Ubuntu 应用，也能在 Ubuntu 使用 Mac 应用。应用继续在原设备运行，文件保存在原设备；复制文件需主动使用剪贴板。
+适用于 **v0.1.5 正式版**。两端各安装一份窗渡，就能在 Mac 使用 Ubuntu 应用，也能在 Ubuntu 使用 Mac 应用。应用继续在原设备运行，文件保存在原设备；复制文件需主动使用剪贴板。
 
 ## 1. 下载与安装
 
-从 [v0.1.4 发布页](https://github.com/chenrgSix/pane-ferry/releases/tag/v0.1.4) 下载对应安装包和 `SHA256SUMS`：
+从 [v0.1.5 发布页](https://github.com/chenrgSix/pane-ferry/releases/tag/v0.1.5) 下载对应安装包和 `SHA256SUMS`：
 
 | 设备 | 安装包 | 支持范围 |
 | --- | --- | --- |
-| Apple Silicon Mac | `paneferry-v0.1.4-macos-arm64.zip` | macOS 13+；在 macOS 15 arm64 构建，使用临时签名、未公证 |
-| Windows x86_64 | `paneferry-v0.1.4-windows-x86_64-setup.exe` | 开发者预览；已在 Windows 11 实测发布，安装包未做 Authenticode 签名 |
-| Ubuntu x86_64（推荐） | `paneferry_0.1.4-1_amd64.deb` | Ubuntu 24.04 构建；GNOME 原桌面接管仍需要 GNOME 50，其他桌面组合未验收 |
+| Apple Silicon Mac | `paneferry-v0.1.5-macos-arm64.zip` | macOS 13+；在 macOS 15 arm64 构建，使用临时签名、未公证 |
+| Windows x86_64 | `paneferry-v0.1.5-windows-x86_64-setup.exe` | 已在 Windows 11 实测发布，安装包未做 Authenticode 签名 |
+| Ubuntu x86_64（推荐） | `paneferry_0.1.5-1_amd64.deb` | Ubuntu 24.04 构建；GNOME 原桌面接管仍需要 GNOME 50，其他桌面组合未验收 |
 
 Mac 用 `shasum -a 256 安装包文件名`，Ubuntu 用 `sha256sum 安装包文件名`，将输出与 `SHA256SUMS` 中对应文件的值核对。不要将源码 ZIP 当作可直接运行的安装包。
 
 ### Mac
 
 1. 解压 ZIP，将 **窗渡 PaneFerry.app** 拖入“应用程序”，打开它。
-2. 本预览包使用临时签名，尚无 Apple Developer ID 签名和公证。若 macOS 拦截，确认来源与校验值后，按“系统设置 → 隐私与安全性”的提示允许打开。
+2. Mac 包使用临时签名，尚无 Apple Developer ID 签名和公证。若 macOS 拦截，确认来源与校验值后，按“系统设置 → 隐私与安全性”的提示允许打开。
 3. 仅接收 Ubuntu 应用不需要 Mac 的录屏和辅助功能权限。需要将 Mac 应用提供给 Ubuntu 时，再完成第 5 节的本机共享授权。
 
 升级时先断开接收窗口并退出旧版本，再替换应用。原有设备身份和配对保留；临时签名可能导致共享组件权限需要重新授予。
@@ -32,15 +32,15 @@ Mac 用 `shasum -a 256 安装包文件名`，Ubuntu 用 `sha256sum 安装包文�
 
 ### Ubuntu：双击安装（推荐）
 
-1. 下载 `paneferry_0.1.4-1_amd64.deb`，在“文件”中双击它。
+1. 下载 `paneferry_0.1.5-1_amd64.deb`，在“文件”中双击它。
 2. 使用“应用中心 / 软件安装”打开，点击“安装”，按系统提示输入本机管理员密码。包管理器会下载所需依赖，因此首次安装需要可用的软件源和网络。
 3. 安装完成后，在应用菜单搜索并打开 **窗渡 PaneFerry**。后台组件以当前登录用户身份启动，无需手动运行安装脚本或以 root 身份打开程序。
-4. 要接管原桌面 Wayland 窗口，在“扩展”中启用“窗渡 PaneFerry”。首次安装可能需要保存工作后注销、重新登录，让 GNOME 识别扩展；独立 X11 应用不需要这一步。
+4. 安装包内含 GNOME 扩展 v14。要接管这台 Ubuntu 的原生 Wayland 窗口，请在 GNOME 50 的“扩展”中启用“窗渡 PaneFerry”。首次安装后如果找不到扩展，或从旧版扩展升级，请保存工作，注销并重新登录桌面。仅用这台电脑控制其他设备时，可跳过此步。
 
 如果双击没有进入安装器，右键选择“打开方式 → 应用中心 / 软件安装”，也可使用 GDebi。测试中的隔离 Ubuntu 26.04 桌面使用 GDebi 完成了文件管理器双击安装；这不代表所有应用中心版本都已实测。可选命令行安装方式是：
 
 ```sh
-sudo apt install ./paneferry_0.1.4-1_amd64.deb
+sudo apt install ./paneferry_0.1.5-1_amd64.deb
 ```
 
 `.deb` 安装到系统目录，程序入口为 `/usr/bin/paneferry`，许可证在 `/usr/share/doc/paneferry/LICENSE`。安装、重装和升级不会主动停止正在运行的 Agent 或应用；保存工作并退出旧会话后，再重启用户服务或重新登录使用更新。卸载前也应保存并关闭应用，随后从软件管理器移除，或运行 `sudo apt remove paneferry`。卸载不会删除用户的配对、配置和数据。
@@ -49,7 +49,7 @@ sudo apt install ./paneferry_0.1.4-1_amd64.deb
 
 ### Ubuntu：脚本安装包（保留兼容）
 
-`paneferry-v0.1.4-linux-x86_64.tar.gz` 仍可下载。此方式安装到当前用户目录；请与 `.deb` 选择一种使用。先登录 Ubuntu 图形桌面，在终端安装运行依赖：
+`paneferry-v0.1.5-linux-x86_64.tar.gz` 仍可下载。此方式安装到当前用户目录；请与 `.deb` 选择一种使用。先登录 Ubuntu 图形桌面，在终端安装运行依赖：
 
 ```sh
 sudo apt update
@@ -65,8 +65,8 @@ sudo apt install python3-gi python3-gi-cairo \
 在下载目录解压并安装：
 
 ```sh
-tar -xzf paneferry-v0.1.4-linux-x86_64.tar.gz
-cd paneferry-v0.1.4-linux-x86_64
+tar -xzf paneferry-v0.1.5-linux-x86_64.tar.gz
+cd paneferry-v0.1.5-linux-x86_64
 bash install.sh
 ```
 
@@ -76,7 +76,7 @@ bash install.sh
 ~/.local/bin/paneferry
 ```
 
-v0.1.4 的 Linux tar 和 .deb 已统一为与 Mac、Windows 共用的管理界面，包含 Agent、网络组件、GTK 原生接收器和 GNOME 扩展。tar 安装需系统提供 WebKitGTK 4.1（Ubuntu 包名 `libwebkit2gtk-4.1-0`）；.deb 由包管理器解析其 ELF 依赖。首次使用会保留配对并迁移旧显示、声音、设备接管设置及保存连接；已有公共连接配置优先。GNOME 50 首次安装扩展后可能要保存工作并注销、重新登录，才能接管原桌面上的 Wayland 窗口；安装脚本不会自动注销。可在扩展管理器确认“窗渡 PaneFerry”已启用。独立 X11 应用不依赖该扩展。
+Linux tar 和 .deb 都包含与 Mac、Windows 共用的管理界面、Agent、网络组件、GTK 接收器和 GNOME 扩展 v14。tar 安装需系统提供 WebKitGTK 4.1（Ubuntu 包名 `libwebkit2gtk-4.1-0`）；.deb 由包管理器解析其 ELF 依赖。首次使用会保留配对并迁移旧显示、声音、设备接管设置及保存连接；已有公共连接配置优先。GNOME 50 首次安装扩展后可能要保存工作并注销、重新登录，才能接管原桌面上的 Wayland 窗口；安装脚本不会自动注销。可在扩展管理器确认“窗渡 PaneFerry”已启用。独立 X11 应用不依赖该扩展。
 
 已有 Agent 运行时，普通安装会在写入前停止并给出提示。升级改用：
 
@@ -122,7 +122,7 @@ Windows、macOS 和新版 Linux 管理端共用保存连接入口：在“设备
 
 首次接管 Ubuntu 原桌面窗口时，请在 **Ubuntu 本机** 的“窗渡 PaneFerry Agent”系统控制授权弹窗点击允许，并按需保留“记住”选项。这个系统弹窗不会出现在 Mac 的目标应用画面内。未授权时可能有画面但不能操作；授权取消后可主动重新连接。独立虚拟桌面应用不需要原桌面输入授权。
 
-### 新窗口自动接入（v0.1.4 开发者预览）
+### 新窗口自动接入
 
 “刷新应用”只重读已安装应用目录；会话、窗口和显示器列表查询也只读取元数据，不创建采集、不移动或调整源窗口。采集和窗口控制由明确的连接、接管或控制操作触发。
 

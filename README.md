@@ -2,9 +2,9 @@
 
 在 Mac、Windows 和 Ubuntu 之间使用远端图形应用。设备可同时发布和接收，应用和文件仍留在原设备；各平台支持范围见使用教程。
 
-Ubuntu 现提供可双击安装的 `.deb` 包（`paneferry_0.1.4-1_amd64.deb`），也保留原脚本安装包。
+Ubuntu 安装包 `paneferry_0.1.5-1_amd64.deb` 随附 GNOME 扩展 v14。在 GNOME 50 上接管本机已有的 Wayland 窗口时，请在“扩展”中启用“窗渡 PaneFerry”。
 
-**开始使用：[下载 v0.1.4 预览版](https://github.com/chenrgSix/pane-ferry/releases/tag/v0.1.4) · [使用教程](docs/usage.md) · [版本记录](CHANGELOG.md)**
+**开始使用：[下载 v0.1.5 正式版](https://github.com/chenrgSix/pane-ferry/releases/tag/v0.1.5) · [使用教程](docs/usage.md) · [版本记录](CHANGELOG.md)**
 
 许可证：[PolyForm Noncommercial 1.0.0](LICENSE)。商业用途须符合许可证的明确授权范围或另行取得授权，详见下方[许可证与商业授权](#许可证与商业授权)。
 
@@ -16,7 +16,7 @@ Ubuntu 现提供可双击安装的 `.deb` 包（`paneferry_0.1.4-1_amd64.deb`）
 
 **整桌面模式（实验功能）：** Mac 工作台可按显示器连接 Ubuntu 当前登录的 GNOME 桌面，使用同一配对、QUIC、H.264 和输入链路；关闭本机窗口只断开连接。应用模式仍单独存在，桌面模式不会调整 Ubuntu 显示器或关闭应用。首版范围、实测与部署状态见[整桌面模式](docs/desktop-mode.md)。
 
-**状态：原生链路开发者预览。** 已在 Apple Silicon Mac 与 Ubuntu 26.04 上验证 xterm 的真实画面、键鼠输入、窗口缩放、隐藏恢复和断开重连。控制端输入法与主动双向文本、截图及文件剪贴板已实现，并在原桌面 Firefox 上实测点击、中文输入、多行粘贴和复制回传。以 `docs/validation.md` 的实际记录为准。
+已在 Apple Silicon Mac 与 Ubuntu 26.04 上验证 xterm 的真实画面、键鼠输入、窗口缩放、隐藏恢复和断开重连。控制端输入法与主动双向文本、截图及文件剪贴板已实现，并在原桌面 Firefox 上实测点击、中文输入、多行粘贴和复制回传。以 `docs/validation.md` 的实际记录为准。
 
 Mac 接收端默认按内容区的逻辑尺寸调整远端窗口，沿用远端应用缩放；自动和固定尺寸都等比显示，并按实际图像区域映射鼠标。“显示 → 自动适应窗口”可恢复跟随，也可在“设置分辨率…”中指定固定像素宽高。
 
@@ -30,7 +30,7 @@ Linux Agent 可接管原桌面窗口或在独立 Xvfb + Openbox 会话中运行�
 
 新版 Ubuntu GNOME 优先接入已有原窗口，或在原桌面启动应用后连接。需要单独操作时，可从支持的应用入口选择“独立运行”。也可通过服务端白名单显式接入当前桌面中指定进程的 X11/XWayland 窗口，保留原进程与登录状态。原生连接默认监听 UDP 42424，面向局域网，不自动配置公网映射。
 
-**Windows 两端（v0.1.4 开发者预览）：** 提供 Windows 安装包，支持应用窗口、源端弹窗与菜单合成、按显示器整桌面接管，以及默认关闭的设备系统声音。Mac → Windows 的窗口、整桌面及音频已获实机反馈；其他跨平台组合仍需验证。见 [Windows 发布指南](docs/windows-publishing.md)、[Windows 控制端](docs/windows-receiving.md)和[系统声音](docs/system-audio.md)。
+Windows 安装包支持应用窗口、源端弹窗与菜单合成、按显示器整桌面接管，以及默认关闭的设备系统声音。Mac → Windows 的窗口、整桌面及音频已获实机反馈；其他跨平台组合仍需验证。见 [Windows 发布指南](docs/windows-publishing.md)、[Windows 控制端](docs/windows-receiving.md)和[系统声音](docs/system-audio.md)。
 
 ## 仓库
 
@@ -38,7 +38,7 @@ Linux Agent 可接管原桌面窗口或在独立 Xvfb + Openbox 会话中运行�
 - `apps/launcher`：Mac、Windows、Linux 共用的 Tauri 2 + Vue/TypeScript 管理界面和平台适配。
 - `apps/mac-windowhost`：Swift/AppKit 原生窗口宿主。
 - `apps/mac-node`：Mac 本机窗口发布、H.264 编码和输入执行辅助组件。
-- `apps/windows-node`：Windows 当前桌面单窗口发布入口（开发预览）。
+- `apps/windows-node`：Windows 当前桌面单窗口发布入口。
 - `crates/backend-windows`：Windows 窗口身份、WGC 采集、Media Foundation 编码与输入。
 - `crates/platform`：Unix / Windows 本机 IPC 与私有文件存储。
 - `apps/linux-client`：Linux GTK/GStreamer 原生接收、输入法与剪贴板组件；当前源码安装包使用公共管理界面。
